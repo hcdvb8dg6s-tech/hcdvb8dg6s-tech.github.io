@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>여행 지도 · 다녀온 곳, 가고 싶은 곳</title>
+<meta name="description" content="다녀온 곳과 가고 싶은 곳을 지도에 하나씩 담아가는 나만의 여행·맛집 지도">
+<meta name="theme-color" content="#FBF7F0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="여행 지도">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
+<link rel="icon" type="image/png" sizes="64x64" href="./icon-64.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app">
+
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🧭</span>
+      <div class="brand-text">
+        <h1>여행 지도</h1>
+        <p id="brand-sub">다녀온 곳 · 가고 싶은 곳</p>
+      </div>
+    </div>
+    <button id="btn-layers" class="icon-btn" type="button" aria-label="경계 색칠 켜기/끄기" aria-pressed="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
+    </button>
+  </header>
+
+  <div id="views">
+
+    <!-- ── 지도 ───────────────────────────────────────────── -->
+    <section id="view-map" class="view active" aria-label="지도">
+      <div id="map"></div>
+
+      <div id="filters">
+        <div class="pill-row" id="cat-pills" role="tablist" aria-label="카테고리 필터"></div>
+        <div class="pill-row" id="type-pills" role="tablist" aria-label="유형 필터"></div>
+      </div>
+
+      <div id="crosshair" class="hidden" aria-hidden="true">
+        <div class="crosshair-dot"></div>
+        <div class="crosshair-stem"></div>
+      </div>
+
+      <button id="fab-add" class="fab" type="button" aria-label="장소 추가">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+
+      <div id="sheet" class="sheet">
+        <div class="sheet-grip" id="sheet-grip" role="button" tabindex="0" aria-label="목록 펼치기">
+          <span></span>
+        </div>
+        <div class="sheet-top">
+          <div class="sheet-title-wrap">
+            <h2 id="sheet-title">내 장소</h2>
+            <p id="sheet-count">0곳</p>
+          </div>
+          <button id="btn-add-inline" class="round-add" type="button" aria-label="장소 추가">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="sheet-body" id="place-list"></div>
+      </div>
+
+      <div id="pick-bar" class="pick-bar hidden">
+        <p>지도를 움직여 위치를 맞춰 주세요</p>
+        <div class="pick-actions">
+          <button id="pick-cancel" class="btn-ghost" type="button">취소</button>
+          <button id="pick-confirm" class="btn-primary" type="button">이 위치로 지정</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 여행 기록 ─────────────────────────────────────── -->
+    <section id="view-trip" class="view" aria-label="여행 기록">
+      <div class="screen" id="trip-screen"></div>
+    </section>
+
+    <!-- ── 설정 ───────────────────────────────────────────── -->
+    <section id="view-settings" class="view" aria-label="설정">
+      <div class="screen" id="settings-screen"></div>
+    </section>
+
+  </div>
+
+  <nav id="tabbar" aria-label="주요 화면">
+    <button class="tab active" data-tab="map" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 3 5.6v15.1L9 18l6 3 6-2.6V3.3L15 6 9 3Z"/><path d="M9 3v15M15 6v15"/></svg>
+      <span>지도</span>
+    </button>
+    <button class="tab" data-tab="trip" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18h5.6a3 3 0 0 0 0-6h-3.6a3 3 0 0 1 0-6h5.6"/></svg>
+      <span>여행 기록</span>
+    </button>
+    <button class="tab" data-tab="settings" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.3 14.6a1.6 1.6 0 0 0 .3 1.8l.1.1a1.9 1.9 0 1 1-2.7 2.7l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a1.9 1.9 0 1 1-2.7-2.7l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a1.9 1.9 0 1 1 0-3.8h.2a1.6 1.6 0 0 0 1.4-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a1.9 1.9 0 1 1 2.7-2.7l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a1.9 1.9 0 1 1 3.8 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a1.9 1.9 0 1 1 2.7 2.7l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a1.9 1.9 0 1 1 0 3.8h-.2a1.6 1.6 0 0 0-1.5 1Z"/></svg>
+      <span>설정</span>
+    </button>
+  </nav>
+
+</div>
+
+<div id="modal-root"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<noscript><p style="padding:24px;font:16px/1.6 -apple-system,sans-serif">이 지도를 보려면 JavaScript를 켜 주세요.</p></noscript>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="./app.js"></script>
+</body>
+</html>

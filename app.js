@@ -1,0 +1,2392 @@
+/* ============================================================
+   여행 지도 · app.js
+   다녀온 곳 / 가고 싶은 곳을 지도에 담고, 동·도시 경계를 색칠하는
+   개인용 여행·맛집 지도 (iPhone Safari PWA)
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var APP_VERSION = '1.0.0';
+
+  /* ── 저장 키 ─────────────────────────────────────────────── */
+  var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
+  var K_BIDX   = 'tm_bidx_v1';     // 경계 메타 인덱스
+  var K_BINDEX = 'tm_bindex_v1';   // 좌표(3자리) → 경계 id 빠른 조회
+  var K_BND    = 'tm_bnd_v1_';     // 경계 도형 하나씩 (id별 키)
+
+  /* ── 상수 ────────────────────────────────────────────────── */
+  var NOM = 'https://nominatim.openstreetmap.org';
+  var NOM_DELAY = 1100;            // Nominatim 예절: 초당 1회 이하
+  var MAX_BND_PTS = 2600;          // localStorage 절약을 위한 경계 정점 상한
+  var HOME = [37.5665, 126.9780];  // 서울시청
+
+  var TYPES = {
+    restaurant: { label: '맛집',   emoji: '🍽️' },
+    spot:       { label: '여행지', emoji: '📍' },
+    cafe:       { label: '카페',   emoji: '☕' },
+    stay:       { label: '숙소',   emoji: '🛏️' },
+    shop:       { label: '쇼핑',   emoji: '🛍️' },
+    other:      { label: '기타',   emoji: '✨' }
+  };
+  var TYPE_ORDER = ['restaurant', 'spot', 'cafe', 'stay', 'shop', 'other'];
+
+  var CATS = {
+    visited: { label: '다녀온 곳', short: '다녀온', sub: '실선 테두리로 표시' },
+    wish:    { label: '가고 싶은 곳', short: '가고 싶은', sub: '점선 테두리로 표시' }
+  };
+
+  var LEVEL_LABEL = {
+    neighbourhood: '동네', quarter: '동', suburb: '동·구역', hamlet: '마을',
+    village: '마을', town: '읍·타운', city_district: '구역', borough: '구',
+    municipality: '시', city: '도시', administrative: '행정구역',
+    county: '군', state: '주·도', province: '주·도', region: '광역'
+  };
+
+  /* 경계 후보로 인정할 OSM 타입 (건물·도로·역 같은 건 제외) */
+  var ACCEPT_TYPES = {};
+  ['administrative', 'city', 'town', 'village', 'hamlet', 'suburb', 'quarter',
+   'neighbourhood', 'borough', 'city_district', 'municipality', 'county',
+   'state', 'province', 'region', 'district', 'island'].forEach(function (t) {
+    ACCEPT_TYPES[t] = true;
+  });
+
+  /* 주소에서 경계 이름 후보를 뽑는 순서 — 좁은 단위에서 넓은 단위로 */
+  var NAME_KEYS = ['neighbourhood', 'quarter', 'suburb', 'hamlet', 'village',
+    'town', 'city_district', 'borough', 'municipality', 'city',
+    'administrative', 'county', 'state', 'province', 'region'];
+  var COARSE_KEYS = { county: 1, state: 1, province: 1, region: 1 };
+
+  /* 경계 표시 스타일 */
+  var STYLE_VISITED = {
+    color: '#B85B33', weight: 1.8, opacity: 0.9,
+    fillColor: '#E08A5C', fillOpacity: 0.22, lineJoin: 'round'
+  };
+  var STYLE_WISH = {
+    color: '#2F7A76', weight: 2, opacity: 0.85, dashArray: '6 5',
+    fillColor: '#3D918B', fillOpacity: 0.10, lineJoin: 'round'
+  };
+
+  var WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+  /* ── 런타임 상태 ─────────────────────────────────────────── */
+  var state = {
+    version: 1,
+    places: [],
+    trips: [],
+    settings: { showBoundaries: true, hintDismissed: false }
+  };
+  var bmeta = {};       // id -> { id, name, level, cc, country, area, ts, pts }
+  var bindex = {};      // "37.562,126.925" -> boundaryId
+  var geomCache = {};   // id -> geometry (메모리)
+
+  var map = null;
+  var markerLayer = null;
+  var bndLayer = null;
+  var bndLayers = {};
+  var markerRefs = {};
+  var selectedId = null;
+  var filterCat = 'all';
+  var filterType = 'all';
+  var sheetExpanded = false;
+  var currentTab = 'map';
+
+  var draft = null;
+  var searchList = [];
+  var searchSeq = 0;
+  var resolveSeq = 0;
+  var bndLoading = false;
+  var bndError = false;
+  var pickMode = false;
+
+  /* ============================================================
+     0. 유틸
+     ============================================================ */
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function uid(prefix) {
+    return (prefix || 'p') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function isoOf(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function parseISO(s) {
+    var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(s || ''));
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+  function todayISO() { return isoOf(new Date()); }
+  function fmtDay(s) {
+    var d = parseISO(s); if (!d) return '';
+    return (d.getMonth() + 1) + '.' + d.getDate() + ' (' + WD[d.getDay()] + ')';
+  }
+  function fmtDateLong(s) {
+    var d = parseISO(s); if (!d) return '';
+    return d.getFullYear() + '.' + (d.getMonth() + 1) + '.' + d.getDate() + ' (' + WD[d.getDay()] + ')';
+  }
+  function fmtDateShort(s) {
+    var d = parseISO(s); if (!d) return '';
+    var a = parseISO(arguments[1] || '');
+    var sameYear = a ? a.getFullYear() === d.getFullYear() : true;
+    return (sameYear ? '' : d.getFullYear() + '.') + (d.getMonth() + 1) + '.' + d.getDate();
+  }
+  function flag(cc) {
+    cc = String(cc || '').toLowerCase();
+    if (!/^[a-z]{2}$/.test(cc)) return '🏳️';
+    var A = 0x1F1E6;
+    return String.fromCodePoint(A + cc.charCodeAt(0) - 97, A + cc.charCodeAt(1) - 97);
+  }
+  function stars(n) {
+    n = Math.max(0, Math.min(5, n || 0));
+    return '★'.repeat(n) + '☆'.repeat(5 - n);
+  }
+  function sleep(ms) {
+    return new Promise(function (res) {
+      if (!(ms > 0)) return res();
+      if (typeof setTimeout === 'function') setTimeout(res, ms); else res();
+    });
+  }
+  function tally(arr) {
+    var m = new Map();
+    arr.forEach(function (v) { m.set(v, (m.get(v) || 0) + 1); });
+    return Array.from(m.entries()).sort(function (a, b) { return b[1] - a[1]; });
+  }
+
+  /* ============================================================
+     1. 저장소
+     ============================================================ */
+  function lsGet(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw == null ? fallback : JSON.parse(raw);
+    } catch (e) { return fallback; }
+  }
+  function lsSet(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch (e) { return false; }
+  }
+  function lsDel(key) { try { localStorage.removeItem(key); } catch (e) {} }
+
+  function loadState() {
+    var s = lsGet(K_STATE, null);
+    if (s && typeof s === 'object') {
+      state.places = Array.isArray(s.places) ? s.places : [];
+      state.trips = Array.isArray(s.trips) ? s.trips : [];
+      state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, s.settings || {});
+    }
+    bmeta = lsGet(K_BIDX, {}) || {};
+    bindex = lsGet(K_BINDEX, {}) || {};
+    normalizeState();
+  }
+
+  /* 예전/불러온 데이터 방어: 필드 보정 */
+  function normalizeState() {
+    state.places.forEach(function (p) {
+      if (!p.id) p.id = uid('p');
+      if (p.category !== 'visited' && p.category !== 'wish') p.category = 'visited';
+      if (!TYPES[p.type]) p.type = 'other';
+      p.lat = +p.lat; p.lon = +p.lon;
+      if (!isFinite(p.lat) || !isFinite(p.lon)) { p.lat = HOME[0]; p.lon = HOME[1]; }
+    });
+    state.trips.forEach(function (t) {
+      if (!t.id) t.id = uid('t');
+      if (!t.days || typeof t.days !== 'object') t.days = {};
+    });
+  }
+
+  function saveState() {
+    var ok = lsSet(K_STATE, state);
+    if (!ok) toast('저장 공간이 부족해요. 백업 후 오래된 경계를 정리해 주세요.', 3200);
+    return ok;
+  }
+
+  /* ============================================================
+     2. 기하 계산 (경계 판정·면적·단순화)
+     ============================================================ */
+  function ringContains(ring, lon, lat) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      var xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if (((yi > lat) !== (yj > lat)) &&
+          (lon < (xj - xi) * (lat - yi) / ((yj - yi) || 1e-12) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function geomContains(geom, lon, lat) {
+    if (!geom) return false;
+    var polys = geom.type === 'Polygon' ? [geom.coordinates]
+      : geom.type === 'MultiPolygon' ? geom.coordinates : [];
+    for (var i = 0; i < polys.length; i++) {
+      var poly = polys[i];
+      if (!poly || !poly.length) continue;
+      if (!ringContains(poly[0], lon, lat)) continue;
+      var hole = false;
+      for (var h = 1; h < poly.length; h++) {
+        if (ringContains(poly[h], lon, lat)) { hole = true; break; }
+      }
+      if (!hole) return true;
+    }
+    return false;
+  }
+
+  function ringAreaKm2(ring) {
+    var R = 6371.0088, s = 0;
+    for (var i = 0; i < ring.length - 1; i++) {
+      var x1 = ring[i][0] * Math.PI / 180, y1 = ring[i][1] * Math.PI / 180;
+      var x2 = ring[i + 1][0] * Math.PI / 180, y2 = ring[i + 1][1] * Math.PI / 180;
+      s += (x2 - x1) * (2 + Math.sin(y1) + Math.sin(y2));
+    }
+    return Math.abs(s) * R * R / 2;
+  }
+
+  function geomAreaKm2(geom) {
+    if (!geom) return 0;
+    if (geom.type === 'Polygon') {
+      var a = ringAreaKm2(geom.coordinates[0] || []);
+      for (var h = 1; h < geom.coordinates.length; h++) a -= ringAreaKm2(geom.coordinates[h]);
+      return Math.max(0, a);
+    }
+    if (geom.type === 'MultiPolygon') {
+      var total = 0;
+      geom.coordinates.forEach(function (poly) {
+        total += geomAreaKm2({ type: 'Polygon', coordinates: poly });
+      });
+      return total;
+    }
+    return 0;
+  }
+
+  function geomStats(geom) {
+    var pts = 0, rings = 0;
+    function walk(poly) {
+      poly.forEach(function (r) { pts += r.length; rings += 1; });
+    }
+    if (!geom) return { pts: 0, rings: 0 };
+    if (geom.type === 'Polygon') walk(geom.coordinates);
+    else if (geom.type === 'MultiPolygon') geom.coordinates.forEach(walk);
+    return { pts: pts, rings: rings };
+  }
+
+  /* Douglas–Peucker (경위도 평면 근사). 닫힌 링은 가장 먼 점에서 두 구간으로 나눈다. */
+  function dpRing(pts, tol) {
+    var n = pts.length;
+    if (n < 4) return pts.slice();
+    var keep = new Uint8Array(n);
+    keep[0] = 1; keep[n - 1] = 1;
+    var stack = [];
+    var closed = (pts[0][0] === pts[n - 1][0] && pts[0][1] === pts[n - 1][1]);
+    if (closed) {
+      var far = 1, fd = -1;
+      for (var m = 1; m < n - 1; m++) {
+        var ddx = pts[m][0] - pts[0][0], ddy = pts[m][1] - pts[0][1];
+        var dd = ddx * ddx + ddy * ddy;
+        if (dd > fd) { fd = dd; far = m; }
+      }
+      keep[far] = 1;
+      stack.push([0, far]);
+      stack.push([far, n - 1]);
+    } else {
+      stack.push([0, n - 1]);
+    }
+    while (stack.length) {
+      var seg = stack.pop(), a = seg[0], b = seg[1];
+      if (b - a < 2) continue;
+      var ax = pts[a][0], ay = pts[a][1], bx = pts[b][0], by = pts[b][1];
+      var dx = bx - ax, dy = by - ay;
+      var len = Math.sqrt(dx * dx + dy * dy) || 1e-12;
+      var maxD = -1, idx = -1;
+      for (var i = a + 1; i < b; i++) {
+        var px = pts[i][0], py = pts[i][1];
+        var d = Math.abs(dy * (px - ax) - dx * (py - ay)) / len;
+        if (d > maxD) { maxD = d; idx = i; }
+      }
+      if (maxD > tol && idx > 0) {
+        keep[idx] = 1;
+        stack.push([a, idx]);
+        stack.push([idx, b]);
+      }
+    }
+    var out = [];
+    for (var k = 0; k < n; k++) if (keep[k]) out.push(pts[k]);
+    return out.length >= 4 ? out : pts.slice();
+  }
+
+  function closeRing(r) {
+    if (!r.length) return r;
+    var f = r[0], l = r[r.length - 1];
+    if (f[0] !== l[0] || f[1] !== l[1]) r.push([f[0], f[1]]);
+    return r;
+  }
+
+  function simplifyGeom(geom, tol) {
+    if (!geom) return geom;
+    function work(ring) {
+      var r = dpRing(ring, tol);
+      return closeRing(r);
+    }
+    if (geom.type === 'Polygon') {
+      return { type: 'Polygon', coordinates: geom.coordinates.map(work) };
+    }
+    if (geom.type === 'MultiPolygon') {
+      return { type: 'MultiPolygon', coordinates: geom.coordinates.map(function (poly) { return poly.map(work); }) };
+    }
+    return geom;
+  }
+
+  function pruneParts(geom) {
+    if (!geom || geom.type !== 'MultiPolygon' || geom.coordinates.length <= 24) return geom;
+    var parts = geom.coordinates.map(function (p) {
+      return { p: p, a: ringAreaKm2(p[0] || []) };
+    }).sort(function (x, y) { return y.a - x.a; }).slice(0, 24);
+    return { type: 'MultiPolygon', coordinates: parts.map(function (x) { return x.p; }) };
+  }
+
+  function roundGeom(geom, dp) {
+    var f = function (v) { var m = Math.pow(10, dp); return Math.round(v * m) / m; };
+    function ring(r) { return r.map(function (pt) { return [f(pt[0]), f(pt[1])]; }); }
+    if (geom.type === 'Polygon') return { type: 'Polygon', coordinates: geom.coordinates.map(ring) };
+    if (geom.type === 'MultiPolygon') {
+      return { type: 'MultiPolygon', coordinates: geom.coordinates.map(function (p) { return p.map(ring); }) };
+    }
+    return geom;
+  }
+
+  function decimateRing(ring, step) {
+    if (step <= 1 || ring.length <= 8) return ring;
+    var out = [];
+    for (var i = 0; i < ring.length - 1; i += step) out.push(ring[i]);
+    out.push(ring[ring.length - 1]);
+    return out.length >= 4 ? out : ring;
+  }
+
+  function decimateGeom(geom, step) {
+    var ring = function (r) { return closeRing(decimateRing(r, step)); };
+    if (geom.type === 'Polygon') return { type: 'Polygon', coordinates: geom.coordinates.map(ring) };
+    if (geom.type === 'MultiPolygon') {
+      return { type: 'MultiPolygon', coordinates: geom.coordinates.map(function (p) { return p.map(ring); }) };
+    }
+    return geom;
+  }
+
+  function shrinkGeom(geom, maxPts) {
+    maxPts = maxPts || MAX_BND_PTS;
+    var tidy = pruneParts(geom);
+    var tol = 0.00002;
+    var out = simplifyGeom(tidy, tol);
+    var guard = 0;
+    while (geomStats(out).pts > maxPts && guard < 14) {
+      tol *= 1.9;
+      out = simplifyGeom(tidy, tol);
+      guard++;
+    }
+    if (geomStats(out).pts > maxPts) {
+      out = decimateGeom(out, Math.ceil(geomStats(out).pts / maxPts));
+    }
+    return roundGeom(out, 5);
+  }
+
+  /* ============================================================
+     3. Nominatim (지오코딩)
+     ============================================================ */
+  var httpFetch = (typeof fetch === 'function') ? fetch.bind(null) : null;
+  var nomChain = Promise.resolve();
+  var nomLast = 0;
+
+  function queryString(params) {
+    return Object.keys(params).filter(function (k) {
+      return params[k] !== undefined && params[k] !== null && params[k] !== '';
+    }).map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }).join('&');
+  }
+
+  function nomRequest(path, params) {
+    var p = Object.assign({ format: 'jsonv2', 'accept-language': 'ko,en' }, params || {});
+    var url = NOM + path + '?' + queryString(p);
+
+    function run() {
+      var wait = NOM_DELAY - (Date.now() - nomLast);
+      return sleep(wait).then(function () {
+        nomLast = Date.now();
+        var attempt = 0;
+        function once() {
+          attempt++;
+          return httpFetch(url, { headers: { Accept: 'application/json' } }).then(function (res) {
+            if (res.ok) return res.json();
+            var err = new Error('http_' + res.status);
+            if ((res.status === 429 || res.status === 503) && attempt < 2) {
+              return sleep(1400).then(once);
+            }
+            throw err;
+          }, function (e) {
+            if (attempt < 2) return sleep(700).then(once);
+            throw e;
+          });
+        }
+        return once();
+      });
+    }
+
+    var p2 = nomChain.then(run, run);
+    nomChain = p2.then(function () {}, function () {});
+    return p2;
+  }
+
+  function pickCity(a) {
+    if (!a) return '';
+    return a.city || a.town || a.village || a.municipality || a.county || '';
+  }
+
+  function normalizeResult(r) {
+    var a = r.address || {};
+    var geom = (r.geojson && (r.geojson.type === 'Polygon' || r.geojson.type === 'MultiPolygon'))
+      ? r.geojson : null;
+    return {
+      osm: (r.osm_type || '') + (r.osm_id || ''),
+      name: r.name || String(r.display_name || '').split(',')[0] || '',
+      display: r.display_name || '',
+      lat: +r.lat, lon: +r.lon,
+      type: r.type || '',
+      addresstype: r.addresstype || '',
+      addr: a,
+      geom: geom,
+      country: a.country || '',
+      cc: String(a.country_code || '').toLowerCase(),
+      city: pickCity(a),
+      area: geom ? geomAreaKm2(geom) : 0
+    };
+  }
+
+  function searchPlaces(q) {
+    return nomRequest('/search', {
+      q: q, addressdetails: 1, polygon_geojson: 1, limit: 8
+    }).then(function (arr) {
+      return (arr || []).map(normalizeResult);
+    });
+  }
+
+  function reversePlace(lat, lon) {
+    return nomRequest('/reverse', {
+      lat: (+lat).toFixed(6), lon: (+lon).toFixed(6), addressdetails: 1, zoom: 18
+    }).then(function (r) {
+      var a = (r && r.address) || {};
+      return {
+        name: (r && r.name) || a.road || a.suburb || '',
+        display: (r && r.display_name) || '',
+        addr: a,
+        country: a.country || '',
+        cc: String(a.country_code || '').toLowerCase(),
+        city: pickCity(a),
+        bndName: a.suburb || a.quarter || a.neighbourhood || a.city || ''
+      };
+    });
+  }
+
+  function shortAddr(a, display) {
+    if (!a) return display ? String(display).split(',').slice(0, 3).join(', ') : '';
+    var parts = [
+      a.road, a.house_number,
+      a.quarter || a.suburb || a.neighbourhood,
+      a.borough,
+      a.city || a.town || a.village,
+      a.country
+    ].filter(Boolean);
+    return parts.length ? parts.join(' ') : (display || '');
+  }
+
+  /* ============================================================
+     4. 경계 찾기 — "동/도시 단위로만 색칠"
+     ============================================================ */
+  function isPolygonGeom(g) {
+    return !!g && (g.type === 'Polygon' || g.type === 'MultiPolygon');
+  }
+
+  function makeCandidate(r, lat, lon, src) {
+    if (!r || !isPolygonGeom(r.geom)) return null;
+    var at = r.addresstype || '';
+    var ty = r.type || '';
+    if (!ACCEPT_TYPES[at] && !ACCEPT_TYPES[ty]) return null;
+    var area = r.area || geomAreaKm2(r.geom);
+    if (area < 0.02) return null;                       // 건물·공원 수준 제외
+    var a = r.addr || {};
+    var level = at || ty;
+    return {
+      id: 'b' + ((r.osm || '') ? r.osm : ('x' + Math.round(lat * 1000) + '_' + Math.round(lon * 1000))),
+      name: r.name || String(r.display || '').split(',')[0] || '',
+      level: level,
+      cc: String(a.country_code || r.cc || '').toLowerCase(),
+      country: a.country || r.country || '',
+      area: area,
+      geom: r.geom,
+      contains: geomContains(r.geom, lon, lat),
+      coarse: !!(COARSE_KEYS[at] || COARSE_KEYS[ty] || area > 25000),
+      src: src || ''
+    };
+  }
+
+  /* 포함하는 후보 중 가장 좁은 것. 넓은 행정구역은 최후의 수단. */
+  function pickBest(list, lat, lon, allowCoarse) {
+    var inside = (list || []).filter(function (c) {
+      return c && isPolygonGeom(c.geom) &&
+        (c.contains === true || geomContains(c.geom, lon, lat));
+    });
+    var fine = inside.filter(function (c) { return !c.coarse; });
+    var pool = fine.length ? fine : (allowCoarse === false ? [] : inside);
+    if (!pool.length) return null;
+    pool.sort(function (a, b) { return a.area - b.area; });
+    return pool[0];
+  }
+
+  function buildNameCandidates(addr) {
+    var out = [], seen = {};
+    if (!addr) return out;
+    for (var i = 0; i < NAME_KEYS.length; i++) {
+      var k = NAME_KEYS[i];
+      var v = addr[k];
+      if (!v || typeof v !== 'string') continue;
+      var name = v.trim();
+      if (name.length < 2 || seen[name]) continue;
+      seen[name] = 1;
+      out.push({ name: name, key: k, coarse: !!COARSE_KEYS[k] });
+    }
+    return out;
+  }
+
+  function resolveBoundary(lat, lon, opts) {
+    opts = opts || {};
+    var res = { addr: null, tried: [], candidates: [], chosen: null, error: null, cc: '', country: '' };
+    var cands = [];
+
+    if (opts.result) {
+      var c0 = makeCandidate(opts.result, lat, lon, 'search');
+      if (c0) cands.push(c0);
+      res.cc = opts.result.cc || '';
+      res.country = opts.result.country || '';
+    }
+
+    var addr = opts.addr || (opts.result && opts.result.addr) || null;
+    var needReverse = !addr;
+
+    var chain = needReverse
+      ? reversePlace(lat, lon).then(function (rv) {
+          res.addr = rv;
+          res.cc = res.cc || rv.cc;
+          res.country = res.country || rv.country;
+          return rv.addr;
+        }, function () { res.error = 'reverse'; return null; })
+      : Promise.resolve(addr);
+
+    if (!needReverse) res.addr = { addr: addr, cc: res.cc, country: res.country };
+
+    return chain.then(function (useAddr) {
+      var cc = String(res.cc || (useAddr && useAddr.country_code) || '').toLowerCase();
+      var names = buildNameCandidates(useAddr);
+      var best = pickBest(cands, lat, lon);
+
+      function step(i) {
+        if (i >= names.length || i >= 3) return Promise.resolve();
+        var nm = names[i];
+        if (nm.coarse && best) return Promise.resolve();
+        res.tried.push(nm.name);
+        return nomRequest('/search', {
+          q: nm.name, addressdetails: 1, polygon_geojson: 1, limit: 10,
+          countrycodes: cc || undefined
+        }).then(function (arr) {
+          (arr || []).forEach(function (r) {
+            var c = makeCandidate(normalizeResult(r), lat, lon, nm.key);
+            if (c) cands.push(c);
+          });
+          var pick = pickBest(cands, lat, lon);
+          if (pick) best = pick;
+          if (!opts.deep && best && !best.coarse) return;
+          return step(i + 1);
+        }, function () {
+          res.error = res.error || 'search';
+          return step(i + 1);
+        });
+      }
+
+      return step(0).then(function () {
+        var byId = new Map();
+        cands.forEach(function (c) {
+          if (!(c.contains || geomContains(c.geom, lat, lon))) return;
+          var prev = byId.get(c.id);
+          if (!prev || c.area < prev.area) byId.set(c.id, c);
+        });
+        res.candidates = Array.from(byId.values()).sort(function (a, b) { return a.area - b.area; });
+        res.chosen = res.candidates.filter(function (c) { return !c.coarse; })[0] || res.candidates[0] || null;
+        if (!res.chosen && !res.error) res.error = 'none';
+        return res;
+      });
+    });
+  }
+
+  /* ── 경계 저장/불러오기 ─────────────────────────────────── */
+  function saveBoundary(c) {
+    if (!c || !isPolygonGeom(c.geom)) return null;
+    var id = c.id;
+    var geom = shrinkGeom(c.geom, MAX_BND_PTS);
+    var meta = {
+      id: id,
+      name: c.name || '',
+      level: c.level || '',
+      cc: c.cc || '',
+      country: c.country || '',
+      area: Math.round((c.area || 0) * 100) / 100,
+      ts: Date.now(),
+      pts: geomStats(geom).pts
+    };
+    var ok = lsSet(K_BND + id, geom);
+    if (!ok) { evictBoundaries(3); ok = lsSet(K_BND + id, geom); }
+    if (!ok) return null;
+    bmeta[id] = meta;
+    geomCache[id] = geom;
+    lsSet(K_BIDX, bmeta);
+    return id;
+  }
+
+  function readBoundaryGeom(id) {
+    if (!id) return null;
+    if (geomCache[id]) return geomCache[id];
+    var g = lsGet(K_BND + id, null);
+    if (g && isPolygonGeom(g)) { geomCache[id] = g; return g; }
+    return null;
+  }
+
+  function evictBoundaries(n) {
+    var used = {};
+    state.places.forEach(function (p) { if (p.boundaryId) used[p.boundaryId] = 1; });
+    var ids = Object.keys(bmeta).sort(function (a, b) { return (bmeta[a].ts || 0) - (bmeta[b].ts || 0); });
+    var removed = 0, i;
+    for (i = ids.length - 1; i >= 0 && removed < n; i--) {
+      if (used[ids[i]]) continue;
+      lsDel(K_BND + ids[i]); delete bmeta[ids[i]]; delete geomCache[ids[i]]; removed++;
+    }
+    for (i = ids.length - 1; i >= 0 && removed < n; i--) {
+      if (!bmeta[ids[i]]) continue;
+      lsDel(K_BND + ids[i]); delete bmeta[ids[i]]; delete geomCache[ids[i]]; removed++;
+    }
+    lsSet(K_BIDX, bmeta);
+  }
+
+  function coordKey(lat, lon) { return (+lat).toFixed(3) + ',' + (+lon).toFixed(3); }
+
+  function lookupBoundaryNear(lat, lon) {
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        var k = coordKey(lat + dy * 0.001, lon + dx * 0.001);
+        var id = bindex[k];
+        if (id && bmeta[id]) return id;
+      }
+    }
+    return null;
+  }
+
+  function rememberCoord(lat, lon, id) {
+    if (!id) return;
+    bindex[coordKey(lat, lon)] = id;
+    lsSet(K_BINDEX, bindex);
+  }
+
+  /* ============================================================
+     5. 지도
+     ============================================================ */
+  function initMap() {
+    map = L.map('map', {
+      zoomControl: false,
+      attributionControl: true,
+      minZoom: 2,
+      maxZoom: 20,
+      zoomSnap: 0.5
+    });
+
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd',
+      maxZoom: 20,
+      detectRetina: true,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>'
+    }).addTo(map);
+
+    bndLayer = L.layerGroup().addTo(map);
+    markerLayer = L.layerGroup().addTo(map);
+
+    map.setView(HOME, 11);
+    map.on('click', function () {
+      if (pickMode) return;
+      if (sheetExpanded) setSheet(false);
+      if (selectedId) { selectedId = null; renderMarkers(); }
+    });
+  }
+
+  function visiblePlaces() {
+    return state.places.filter(function (p) {
+      if (filterCat !== 'all' && p.category !== filterCat) return false;
+      if (filterType !== 'all' && p.type !== filterType) return false;
+      return true;
+    });
+  }
+
+  function buildMarker(p) {
+    var t = TYPES[p.type] || TYPES.other;
+    var cls = p.category === 'visited' ? 'visited' : 'wish';
+    var sel = selectedId === p.id ? ' selected' : '';
+    var icon = L.divIcon({
+      className: 'pin-wrap',
+      html: '<div class="pin ' + cls + sel + '"><span>' + t.emoji + '</span></div>',
+      iconSize: [34, 34],
+      iconAnchor: [17, 17]
+    });
+    var m = L.marker([p.lat, p.lon], { icon: icon, keyboard: false, title: p.name, riseOnHover: true });
+    m.on('click', function (ev) {
+      if (ev && ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent);
+      setSheet(false);
+      openPlaceDetail(p.id);
+    });
+    return m;
+  }
+
+  function renderMarkers() {
+    if (!markerLayer) return;
+    markerLayer.clearLayers();
+    markerRefs = {};
+    visiblePlaces().forEach(function (p) {
+      var m = buildMarker(p);
+      markerRefs[p.id] = m;
+      markerLayer.addLayer(m);
+    });
+  }
+
+  function renderBoundaries() {
+    if (!bndLayer) return;
+    Object.keys(bndLayers).forEach(function (id) {
+      bndLayer.removeLayer(bndLayers[id]);
+      delete bndLayers[id];
+    });
+    if (!state.settings.showBoundaries) return;
+
+    var byB = {};
+    visiblePlaces().forEach(function (p) {
+      if (!p.boundaryId) return;
+      (byB[p.boundaryId] = byB[p.boundaryId] || []).push(p);
+    });
+
+    Object.keys(byB).forEach(function (id) {
+      var geom = readBoundaryGeom(id);
+      if (!geom) return;
+      var hasVisited = byB[id].some(function (p) { return p.category === 'visited'; });
+      var style = hasVisited ? STYLE_VISITED : STYLE_WISH;
+      try {
+        var layer = L.geoJSON(geom, {
+          style: function () { return Object.assign({}, style); },
+          interactive: false,
+          bubblingMouseEvents: false
+        });
+        layer.addTo(bndLayer);
+        bndLayers[id] = layer;
+      } catch (e) { /* 깨진 도형은 조용히 건너뜀 */ }
+    });
+  }
+
+  function renderMap(opts) {
+    if (!map) return;
+    opts = opts || {};
+    renderBoundaries();
+    renderMarkers();
+    if (opts.fit) {
+      var vis = visiblePlaces();
+      if (vis.length) fitToPlaces(vis);
+      else if (opts.home) map.setView(HOME, 11);
+    }
+  }
+
+  function fitToPlaces(list) {
+    if (!list.length) return;
+    if (list.length === 1) { map.setView([list[0].lat, list[0].lon], 14); return; }
+    var pts = list.map(function (p) { return [p.lat, p.lon]; });
+    var b = L.latLngBounds(pts);
+    if (b.isValid()) map.fitBounds(b.pad(0.3), { maxZoom: 14 });
+  }
+
+  function flyToPlace(p) {
+    if (!map || !p) return;
+    map.flyTo([p.lat, p.lon], Math.max(map.getZoom(), 15), { duration: 0.6 });
+  }
+
+  /* ============================================================
+     6. 필터 · 목록 시트
+     ============================================================ */
+  var CAT_FILTERS = [['all', '전체'], ['visited', '다녀온 곳'], ['wish', '가고 싶은 곳']];
+  var TYPE_FILTERS = [['all', '전체'], ['restaurant', '맛집'], ['spot', '여행지'],
+    ['cafe', '카페'], ['stay', '숙소'], ['shop', '쇼핑'], ['other', '기타']];
+
+  function renderFilters() {
+    var catBox = $('#cat-pills');
+    if (catBox) {
+      catBox.innerHTML = CAT_FILTERS.map(function (pair) {
+        var v = pair[0], label = pair[1];
+        var on = filterCat === v;
+        var dot = v === 'all' ? '' : '<span class="p-dot"></span>';
+        return '<button class="pill cat-' + v + '" role="tab" type="button" aria-selected="' + on +
+          '" data-cat-filter="' + v + '">' + dot + label + '</button>';
+      }).join('');
+    }
+    var typeBox = $('#type-pills');
+    if (typeBox) {
+      typeBox.innerHTML = TYPE_FILTERS.map(function (pair) {
+        var v = pair[0], label = pair[1];
+        var on = filterType === v;
+        var em = v === 'all' ? '' : '<span class="p-emoji">' + TYPES[v].emoji + '</span>';
+        return '<button class="pill" role="tab" type="button" aria-selected="' + on +
+          '" data-type-filter="' + v + '">' + em + label + '</button>';
+      }).join('');
+    }
+  }
+
+  function renderBrand() {
+    var el = $('#brand-sub');
+    if (!el) return;
+    var visited = 0;
+    state.places.forEach(function (p) { if (p.category === 'visited') visited++; });
+    var wish = state.places.length - visited;
+    el.textContent = state.places.length
+      ? '다녀온 ' + visited + ' · 가고 싶은 ' + wish
+      : '다녀온 곳 · 가고 싶은 곳';
+  }
+
+  function placeRowHtml(p) {
+    var t = TYPES[p.type] || TYPES.other;
+    var isWish = p.category === 'wish';
+    var meta = [t.label];
+    if (p.city) meta.push(p.city);
+    else if (p.bndName) meta.push(p.bndName);
+    if (p.date) meta.push(fmtDay(p.date));
+    var st = p.rating ? '<span class="pr-stars">' + stars(p.rating) + '</span>' : '';
+    return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
+      '<div class="pr-emoji">' + t.emoji + '</div>' +
+      '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
+      '<div class="pr-meta">' + esc(meta.join(' · ')) + '</div></div>' +
+      '<div class="pr-side">' + st +
+      '<span class="pr-badge">' + (isWish ? '가고 싶은' : '다녀온') + '</span></div>' +
+      '</li>';
+  }
+
+  function emptyListHtml() {
+    if (!state.places.length) {
+      return '<div class="empty-list"><b>아직 담은 곳이 없어요</b>' +
+        '아래 + 버튼으로 다녀온 곳이나<br>가고 싶은 곳을 추가해 보세요.<br><br>' +
+        '지도에는 동·도시 단위로<br>경계가 색칠돼요.</div>';
+    }
+    return '<div class="empty-list"><b>조건에 맞는 곳이 없어요</b>위쪽 필터를 ‘전체’로 바꿔 보세요.</div>';
+  }
+
+  function renderSheet() {
+    var list = $('#place-list');
+    if (!list) return;
+    var vis = visiblePlaces().slice().sort(function (a, b) {
+      var da = a.date || '', db = b.date || '';
+      if (da !== db) return db.localeCompare(da);
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    var title = filterCat === 'visited' ? '다녀온 곳'
+      : filterCat === 'wish' ? '가고 싶은 곳' : '내 장소';
+    $('#sheet-title').textContent = title;
+    $('#sheet-count').textContent = vis.length + '곳';
+    list.innerHTML = vis.length ? vis.map(placeRowHtml).join('') : emptyListHtml();
+    renderBrand();
+  }
+
+  function setSheet(expanded) {
+    sheetExpanded = !!expanded;
+    var sheet = $('#sheet');
+    if (!sheet) return;
+    sheet.classList.toggle('expanded', sheetExpanded);
+    var fab = $('#fab-add');
+    if (fab) fab.classList.toggle('dim', sheetExpanded);
+    var grip = $('#sheet-grip');
+    if (grip) grip.setAttribute('aria-label', sheetExpanded ? '목록 접기' : '목록 펼치기');
+  }
+
+  function bindSheet() {
+    var grip = $('#sheet-grip');
+    var sheet = $('#sheet');
+    if (!grip || !sheet) return;
+    var startY = 0, startH = 0, dragging = false, moved = false;
+
+    grip.addEventListener('pointerdown', function (e) {
+      dragging = true; moved = false;
+      startY = e.clientY;
+      startH = sheet.getBoundingClientRect().height;
+      sheet.classList.add('dragging');
+      try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    grip.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      var dy = startY - e.clientY;
+      if (Math.abs(dy) > 6) moved = true;
+      var max = Math.min(window.innerHeight * 0.62, 560);
+      var h = Math.max(74, Math.min(max, startH + dy));
+      sheet.style.height = h + 'px';
+    });
+
+    function end() {
+      if (!dragging) return;
+      dragging = false;
+      sheet.classList.remove('dragging');
+      var h = sheet.getBoundingClientRect().height;
+      sheet.style.height = '';
+      setSheet(h > 150);
+    }
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+
+    grip.addEventListener('click', function () {
+      if (moved) { moved = false; return; }
+      setSheet(!sheetExpanded);
+    });
+    grip.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSheet(!sheetExpanded); }
+    });
+  }
+
+  /* ============================================================
+     7. 장소 편집기
+     ============================================================ */
+  function blankDraft() {
+    return {
+      id: null, name: '', lat: null, lon: null,
+      type: 'restaurant', category: 'wish',
+      date: '', rating: 0, memo: '',
+      boundaryId: null, bndName: '', bndLevel: '',
+      addr: '', country: '', cc: '', city: '', candidates: null, addrObj: null
+    };
+  }
+
+  function openEditor(place) {
+    if (place) {
+      draft = {
+        id: place.id, name: place.name || '', lat: place.lat, lon: place.lon,
+        type: place.type || 'restaurant', category: place.category || 'visited',
+        date: place.date || '', rating: place.rating || 0, memo: place.memo || '',
+        boundaryId: place.boundaryId || null,
+        bndName: place.bndName || '', bndLevel: place.bndLevel || '',
+        addr: place.addr || '', country: place.country || '',
+        cc: place.cc || '', city: place.city || '', candidates: null, addrObj: null
+      };
+    } else {
+      draft = blankDraft();
+      if (filterCat !== 'all') draft.category = filterCat;
+      if (filterType !== 'all') draft.type = filterType;
+      if (draft.category === 'visited') draft.date = todayISO();
+    }
+    resolveSeq++; searchSeq++;
+    searchList = [];
+    bndLoading = false; bndError = false;
+    renderEditor();
+  }
+
+  function closeEditor() {
+    resolveSeq++; searchSeq++;
+    var root = $('#modal-root');
+    if (root) root.innerHTML = '';
+    draft = null;
+    searchList = [];
+    bndLoading = false; bndError = false;
+    if (pickMode) cancelPick();
+  }
+
+  function locLineHtml() {
+    if (!draft || draft.lat == null) {
+      return '<span class="dot"></span>아직 위치를 정하지 않았어요';
+    }
+    var txt = draft.addr || (draft.lat.toFixed(4) + ', ' + draft.lon.toFixed(4));
+    return '<span class="dot"></span>' + esc(txt);
+  }
+
+  function bndLineHtml() {
+    if (!draft || draft.lat == null) return '';
+    if (bndLoading) {
+      return '<span class="bnd-loading"><span class="spinner"></span>경계 찾는 중…</span>';
+    }
+    if (draft.boundaryId) {
+      return '<span class="bnd-chip">' + esc(draft.bndName || '경계') +
+        '<span class="lv">' + esc(LEVEL_LABEL[draft.bndLevel] || draft.bndLevel || '') + '</span></span>' +
+        '<button class="link-btn" type="button" data-e="bnd-change">변경</button>';
+    }
+    if (bndError) {
+      return '<span class="bnd-warn">경계를 찾지 못했어요</span>' +
+        '<button class="link-btn" type="button" data-e="bnd-retry">다시 찾기</button>';
+    }
+    return '<button class="link-btn" type="button" data-e="bnd-retry">경계 찾기</button>';
+  }
+
+  function refreshBnd() {
+    var el = $('#e-bnd');
+    if (el) el.innerHTML = bndLineHtml();
+  }
+
+  function starsEditorHtml() {
+    var html = '';
+    for (var i = 1; i <= 5; i++) {
+      html += '<button class="star' + (draft.rating >= i ? ' on' : '') +
+        '" type="button" data-star="' + i + '" aria-label="별점 ' + i + '">★</button>';
+    }
+    if (draft.rating) {
+      html += '<button class="clear" type="button" data-star="0">지우기</button>';
+    }
+    return html;
+  }
+
+  function renderEditor() {
+    var root = $('#modal-root');
+    if (!root || !draft) return;
+    var isEdit = !!draft.id;
+    var typeChips = TYPE_ORDER.map(function (k) {
+      return '<button class="chip" type="button" data-type="' + k + '" aria-pressed="' +
+        (draft.type === k) + '"><span class="c-emoji">' + TYPES[k].emoji + '</span>' +
+        TYPES[k].label + '</button>';
+    }).join('');
+
+    root.innerHTML =
+      '<div class="modal" id="editor-modal">' +
+        '<div class="modal-panel">' +
+          '<div class="modal-head">' +
+            '<button class="link" type="button" data-e="cancel">취소</button>' +
+            '<h2>' + (isEdit ? '장소 수정' : '장소 추가') + '</h2>' +
+            '<button class="save" type="button" data-e="save">저장</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<div class="field">' +
+              '<label for="e-name">이름</label>' +
+              '<input class="input" id="e-name" type="text" autocomplete="off" enterkeyhint="done" ' +
+                'placeholder="예: 툭툭누들타이" value="' + esc(draft.name) + '">' +
+            '</div>' +
+            '<div class="field">' +
+              '<span class="field-label">위치</span>' +
+              '<div class="search-row">' +
+                '<input class="input" id="e-q" type="search" autocomplete="off" enterkeyhint="search" ' +
+                  'placeholder="지명 · 음식점 검색 (안시, 연남동…)">' +
+                '<button class="btn-quiet" type="button" data-e="search">검색</button>' +
+              '</div>' +
+              '<div class="results" id="e-results"></div>' +
+              '<div class="loc-line" id="e-loc">' + locLineHtml() + '</div>' +
+              '<div class="bnd-line" id="e-bnd">' + bndLineHtml() + '</div>' +
+              '<button class="link-btn" type="button" data-e="pickmap" style="margin-top:6px">' +
+                '지도에서 직접 위치 지정 →</button>' +
+            '</div>' +
+            '<div class="field">' +
+              '<span class="field-label">어떤 곳인가요</span>' +
+              '<div class="cat-cards">' + catCardHtml('visited') + catCardHtml('wish') + '</div>' +
+            '</div>' +
+            '<div class="field">' +
+              '<span class="field-label">유형</span>' +
+              '<div class="chips">' + typeChips + '</div>' +
+            '</div>' +
+            '<div class="field">' +
+              '<label for="e-date" id="e-date-label">' +
+                (draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날') + '</label>' +
+              '<input class="input" id="e-date" type="date" value="' + esc(draft.date) + '">' +
+            '</div>' +
+            '<div class="field">' +
+              '<span class="field-label">별점</span>' +
+              '<div class="stars" id="e-stars">' + starsEditorHtml() + '</div>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:4px">' +
+              '<label for="e-memo">메모</label>' +
+              '<textarea class="textarea" id="e-memo" rows="3" ' +
+                'placeholder="기억하고 싶은 것 (웨이팅, 메뉴, 분위기…)">' + esc(draft.memo) + '</textarea>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    bindEditor();
+  }
+
+  function catCardHtml(cat) {
+    var on = draft.category === cat;
+    return '<button class="cat-card" type="button" data-cat="' + cat + '" aria-pressed="' + on + '">' +
+      '<span class="cc-title"><span class="cc-dot"></span>' + CATS[cat].label + '</span>' +
+      '<span class="cc-sub">' + CATS[cat].sub + '</span></button>';
+  }
+
+  function refreshCat() {
+    $$('#editor-modal .cat-card').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-cat') === draft.category));
+    });
+    var l = $('#e-date-label');
+    if (l) l.textContent = draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날';
+    var d = $('#e-date');
+    if (d && !d.value) d.value = todayISO();
+  }
+
+  function refreshType() {
+    $$('#editor-modal [data-type]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-type') === draft.type));
+    });
+  }
+
+  function refreshStars() {
+    var box = $('#e-stars');
+    if (box) box.innerHTML = starsEditorHtml();
+  }
+
+  function bindEditor() {
+    var modal = $('#editor-modal');
+    if (!modal) return;
+
+    modal.addEventListener('click', function (ev) {
+      var actEl = ev.target.closest('[data-e]');
+      if (actEl) {
+        var act = actEl.getAttribute('data-e');
+        if (act === 'cancel') closeEditor();
+        else if (act === 'save') savePlace();
+        else if (act === 'search') doSearch();
+        else if (act === 'pickmap') startPick();
+        else if (act === 'bnd-change') openCandidatePicker();
+        else if (act === 'bnd-retry') retryBoundary();
+        return;
+      }
+      var catEl = ev.target.closest('[data-cat]');
+      if (catEl) { draft.category = catEl.getAttribute('data-cat'); refreshCat(); return; }
+      var tyEl = ev.target.closest('[data-type]');
+      if (tyEl) { draft.type = tyEl.getAttribute('data-type'); refreshType(); return; }
+      var stEl = ev.target.closest('[data-star]');
+      if (stEl) {
+        var v = +stEl.getAttribute('data-star');
+        draft.rating = (v === 0 || draft.rating === v) ? 0 : v;
+        refreshStars();
+        return;
+      }
+      var resEl = ev.target.closest('[data-res]');
+      if (resEl) { chooseResult(+resEl.getAttribute('data-res')); return; }
+      if (ev.target === modal) closeEditor();
+    });
+
+    var q = $('#e-q');
+    if (q) {
+      q.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+      });
+    }
+  }
+
+  function doSearch() {
+    var qEl = $('#e-q');
+    if (!qEl) return;
+    var q = qEl.value.trim();
+    if (q.length < 2) { toast('두 글자 이상 입력해 주세요'); return; }
+    var box = $('#e-results');
+    var seq = ++searchSeq;
+    if (box) {
+      box.innerHTML = '<div class="results-note"><span class="spinner" ' +
+        'style="display:inline-block;vertical-align:-2px;margin-right:6px"></span>찾는 중…</div>';
+    }
+    searchPlaces(q).then(function (list) {
+      if (seq !== searchSeq || !box) return;
+      searchList = list;
+      if (!list.length) {
+        box.innerHTML = '<div class="results-note">검색 결과가 없어요.<br>' +
+          '‘지도에서 직접 위치 지정’으로 찍을 수 있어요.</div>';
+        return;
+      }
+      box.innerHTML = list.map(function (r, i) {
+        return '<button class="result" type="button" data-res="' + i + '">' +
+          '<span class="result-pin">' + (r.geom ? '🗺️' : '📍') + '</span>' +
+          '<span class="result-main"><span class="result-name">' + esc(r.name) + '</span>' +
+          '<span class="result-sub">' + esc(r.display) + '</span></span></button>';
+      }).join('');
+    }, function () {
+      if (seq !== searchSeq || !box) return;
+      box.innerHTML = '<div class="results-note">지도 검색 서버가 응답하지 않아요.<br>' +
+        '잠시 후 다시 시도하거나 지도에서 직접 위치를 찍어 주세요.</div>';
+    });
+  }
+
+  function chooseResult(i) {
+    var r = searchList[i];
+    if (!r || !draft) return;
+    draft.lat = r.lat; draft.lon = r.lon;
+    draft.addr = shortAddr(r.addr, r.display);
+    draft.addrObj = r.addr || null;
+    draft.country = r.country || '';
+    draft.cc = r.cc || '';
+    draft.city = r.city || '';
+    var nameEl = $('#e-name');
+    if (nameEl && !nameEl.value.trim()) {
+      nameEl.value = r.name;
+      draft.name = r.name;
+    }
+    var box = $('#e-results');
+    if (box) box.innerHTML = '';
+    var locEl = $('#e-loc');
+    if (locEl) locEl.innerHTML = locLineHtml();
+
+    draft.boundaryId = null; draft.bndName = ''; draft.bndLevel = '';
+    var cached = lookupBoundaryNear(r.lat, r.lon);
+    if (cached) {
+      draft.boundaryId = cached;
+      draft.bndName = (bmeta[cached] && bmeta[cached].name) || '';
+      draft.bndLevel = (bmeta[cached] && bmeta[cached].level) || '';
+      bndLoading = false; bndError = false;
+      refreshBnd();
+    }
+    runBoundary({ result: r, addr: r.addr, cc: r.cc, lat: r.lat, lon: r.lon });
+  }
+
+  function runBoundary(opts) {
+    if (!draft) return Promise.resolve();
+    opts = opts || {};
+    var lat = draft.lat, lon = draft.lon;
+    if (lat == null || lon == null) return Promise.resolve();
+    if (!opts.addr && draft.addrObj) opts.addr = draft.addrObj;
+    var seq = ++resolveSeq;
+    bndLoading = true; bndError = false;
+    refreshBnd();
+
+    return resolveBoundary(lat, lon, opts || {}).then(function (res) {
+      if (seq !== resolveSeq || !draft) return;
+      draft.candidates = res.candidates || [];
+      if (res.chosen) {
+        var id = saveBoundary(res.chosen);
+        if (id) {
+          draft.boundaryId = id;
+          draft.bndName = res.chosen.name;
+          draft.bndLevel = res.chosen.level;
+          rememberCoord(lat, lon, id);
+        } else { bndError = true; }
+      } else { bndError = true; }
+      if (!draft.country && res.country) draft.country = res.country;
+      if (!draft.cc && res.cc) draft.cc = res.cc;
+      bndLoading = false;
+      refreshBnd();
+    }, function () {
+      if (seq !== resolveSeq) return;
+      bndLoading = false; bndError = true;
+      refreshBnd();
+    });
+  }
+
+  function retryBoundary() {
+    if (!draft || draft.lat == null) return;
+    runBoundary({ cc: draft.cc, addr: draft.addrObj });
+  }
+
+  function openCandidatePicker() {
+    if (!draft) return;
+    if (!draft.candidates || draft.candidates.length < 2) {
+      toast('경계 후보를 불러오는 중…', 2000);
+      bndLoading = true; refreshBnd();
+      runBoundary({ cc: draft.cc, deep: true }).then(function () {
+        bndLoading = false;
+        if (!draft) return;
+        if (draft.candidates && draft.candidates.length) showCandidateSheet();
+        else toast('경계 후보를 찾지 못했어요');
+      });
+      return;
+    }
+    showCandidateSheet();
+  }
+
+  function showCandidateSheet() {
+    if (!draft) return;
+    var cands = draft.candidates || [];
+    var rows = cands.map(function (c, i) {
+      var on = (c.name === draft.bndName && c.level === draft.bndLevel);
+      return '<button class="cand" type="button" data-cand="' + i + '" aria-pressed="' + on + '">' +
+        '<span class="cand-main"><span class="cand-name">' + esc(c.name || '이름 없음') + '</span>' +
+        '<span class="cand-sub">' + esc(LEVEL_LABEL[c.level] || c.level || '경계') +
+        (c.country ? ' · ' + esc(c.country) : '') + '</span></span>' +
+        '<span class="cand-area">' + fmtArea(c.area) + '</span></button>';
+    }).join('');
+    if (!rows) {
+      rows = '<div class="results-note">고를 수 있는 경계를 찾지 못했어요.<br>' +
+        '‘다시 찾기’로 한 번 더 시도해 보세요.</div>';
+    }
+    var root = $('#modal-root');
+    if (!root) return;
+    root.insertAdjacentHTML('beforeend',
+      '<div class="modal" id="cand-modal" style="z-index:65"><div class="modal-panel">' +
+        '<div class="modal-head"><button class="link" type="button" data-c="close">닫기</button>' +
+        '<h2>경계 선택</h2><span style="min-width:44px"></span></div>' +
+        '<div class="modal-body">' +
+          '<p style="font-size:12px;color:var(--ink-3);line-height:1.6;margin-bottom:12px">' +
+            '동·도시 단위 경계 중에서 고를 수 있어요. 아래로 갈수록 넓은 지역입니다.</p>' +
+          '<div class="cand-list">' + rows +
+            '<button class="cand" type="button" data-cand="-1" aria-pressed="' + (!draft.boundaryId) + '">' +
+              '<span class="cand-main"><span class="cand-name">경계 없이 두기</span>' +
+              '<span class="cand-sub">색칠하지 않고 핀만 표시</span></span></button>' +
+          '</div>' +
+        '</div>' +
+      '</div></div>');
+
+    var modal = $('#cand-modal');
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { modal.remove(); return; }
+      var closeBtn = ev.target.closest('[data-c="close"]');
+      if (closeBtn) { modal.remove(); return; }
+      var btn = ev.target.closest('[data-cand]');
+      if (!btn) return;
+      var idx = +btn.getAttribute('data-cand');
+      if (idx < 0) {
+        draft.boundaryId = null; draft.bndName = ''; draft.bndLevel = '';
+      } else {
+        var c = cands[idx];
+        if (c) {
+          var id = saveBoundary(c);
+          if (id) {
+            draft.boundaryId = id;
+            draft.bndName = c.name;
+            draft.bndLevel = c.level;
+          } else { toast('경계를 저장하지 못했어요'); }
+        }
+      }
+      refreshBnd();
+      modal.remove();
+    });
+  }
+
+  function fmtArea(km2) {
+    if (!km2 && km2 !== 0) return '';
+    if (km2 < 1) return Math.round(km2 * 100) / 100 + ' km²';
+    if (km2 < 100) return (Math.round(km2 * 10) / 10) + ' km²';
+    return Math.round(km2) + ' km²';
+  }
+
+  /* ── 지도에서 위치 찍기 ─────────────────────────────────── */
+  function startPick() {
+    if (!draft) return;
+    if (!map) { toast('지도가 아직 준비되지 않았어요'); return; }
+    pickMode = true;
+    var modal = $('#editor-modal');
+    if (modal) modal.style.display = 'none';
+    setSheet(false);
+    $('#crosshair').classList.remove('hidden');
+    $('#pick-bar').classList.remove('hidden');
+    document.body.classList.add('picking');
+    if (draft.lat != null) map.setView([draft.lat, draft.lon], Math.max(map.getZoom(), 15));
+    setTimeout(function () { if (map) map.invalidateSize(); }, 80);
+  }
+
+  function cancelPick() {
+    pickMode = false;
+    var cr = $('#crosshair'); if (cr) cr.classList.add('hidden');
+    var bar = $('#pick-bar'); if (bar) bar.classList.add('hidden');
+    document.body.classList.remove('picking');
+    var modal = $('#editor-modal');
+    if (modal) modal.style.display = '';
+  }
+
+  function confirmPick() {
+    if (!map || !draft) return;
+    var center = map.getCenter();
+    cancelPick();
+    if (!draft) return;
+    draft.lat = center.lat;
+    draft.lon = center.lng;
+    draft.boundaryId = null; draft.bndName = ''; draft.bndLevel = ''; draft.candidates = null;
+    var locEl = $('#e-loc');
+    if (locEl) locEl.innerHTML = locLineHtml();
+    bndLoading = true; bndError = false;
+    refreshBnd();
+
+    reversePlace(center.lat, center.lng).then(function (rv) {
+      if (!draft) return;
+      draft.addr = shortAddr(rv.addr, rv.display);
+      draft.addrObj = rv.addr || null;
+      draft.country = rv.country || draft.country;
+      draft.cc = rv.cc || draft.cc;
+      draft.city = rv.city || draft.city;
+      if (locEl) locEl.innerHTML = locLineHtml();
+      runBoundary({ addr: rv.addr, cc: rv.cc });
+    }, function () {
+      if (draft) runBoundary({ cc: draft.cc });
+    });
+  }
+
+  /* ── 저장 ───────────────────────────────────────────────── */
+  var PLACE_FIELDS = ['name', 'lat', 'lon', 'type', 'category', 'date', 'rating', 'memo',
+    'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city'];
+
+  function savePlace() {
+    if (!draft) return;
+    var nameEl = $('#e-name');
+    var dateEl = $('#e-date');
+    var memoEl = $('#e-memo');
+    if (nameEl) draft.name = nameEl.value.trim();
+    if (dateEl) draft.date = dateEl.value;
+    if (memoEl) draft.memo = memoEl.value.trim();
+
+    if (!draft.name) { toast('장소 이름을 적어 주세요'); if (nameEl) nameEl.focus(); return; }
+    if (draft.lat == null || draft.lon == null) { toast('위치를 먼저 골라 주세요'); return; }
+
+    var now = Date.now();
+    var payload = {};
+    PLACE_FIELDS.forEach(function (k) { payload[k] = draft[k]; });
+    payload.updatedAt = now;
+
+    if (draft.id) {
+      var i = state.places.findIndex(function (p) { return p.id === draft.id; });
+      if (i >= 0) {
+        state.places[i] = Object.assign({}, state.places[i], payload);
+        if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
+      }
+    } else {
+      payload.id = uid('p');
+      payload.createdAt = now;
+      state.places.push(payload);
+      if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
+    }
+
+    saveState();
+    var wasNew = !draft.id;
+    var lat = draft.lat, lon = draft.lon, newId = draft.id || payload.id;
+    closeEditor();
+    setSheet(false);
+    selectedId = newId;
+    renderSheet();
+    renderMap();
+    if (wasNew && map) { map.flyTo([lat, lon], Math.max(map.getZoom(), 15), { duration: 0.7 }); }
+    toast(wasNew ? '지도에 담았어요' : '수정했어요');
+    if (currentTab === 'trip') renderTrip();
+  }
+
+  /* ============================================================
+     8. 장소 상세
+     ============================================================ */
+  function openPlaceDetail(id) {
+    var p = state.places.filter(function (x) { return x.id === id; })[0];
+    if (!p) return;
+    selectedId = id;
+    setTimeout(renderMarkers, 0);
+
+    var t = TYPES[p.type] || TYPES.other;
+    var isWish = p.category === 'wish';
+    var b = p.boundaryId ? bmeta[p.boundaryId] : null;
+    var rows = [];
+
+    rows.push(['위치', esc(p.addr || (p.lat.toFixed(4) + ', ' + p.lon.toFixed(4)))]);
+    if (b && b.name) {
+      rows.push(['경계', esc(b.name) + ' · ' + esc(LEVEL_LABEL[b.level] || b.level || '')]);
+    } else if (p.boundaryId) {
+      rows.push(['경계', '경계 정보를 불러오지 못했어요']);
+    }
+    if (p.date) rows.push([isWish ? '가고 싶은 날' : '다녀온 날', esc(fmtDateLong(p.date))]);
+    if (p.rating) rows.push(['별점', '<span style="color:var(--gold);letter-spacing:1px">' + stars(p.rating) + '</span>']);
+    if (p.memo) rows.push(['메모', esc(p.memo)]);
+
+    var root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML =
+      '<div class="modal" id="detail-modal"><div class="modal-panel">' +
+        '<div class="modal-head"><button class="link" type="button" data-p="close">닫기</button>' +
+        '<h2>장소</h2><span style="min-width:44px"></span></div>' +
+        '<div class="modal-body">' +
+          '<div class="detail-top">' +
+            '<div class="detail-emoji' + (isWish ? ' wish' : '') + '">' + t.emoji + '</div>' +
+            '<div><div class="detail-name">' + esc(p.name) + '</div>' +
+              '<div class="detail-sub">' + t.label + ' · ' +
+              (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
+          '</div>' +
+          '<div class="detail-meta">' +
+            rows.map(function (r) {
+              return '<div class="meta-row"><span class="k">' + r[0] + '</span>' +
+                '<span class="v">' + r[1] + '</span></div>';
+            }).join('') +
+          '</div>' +
+          (!p.boundaryId || !b
+            ? '<button class="link-btn" type="button" data-p="rebnd">이 장소의 경계 다시 찾기 →</button>'
+            : '') +
+          '<div class="detail-actions">' +
+            '<button class="btn-ghost" type="button" data-p="del">삭제</button>' +
+            '<button class="btn-primary" type="button" data-p="edit">수정</button>' +
+          '</div>' +
+        '</div>' +
+      '</div></div>';
+
+    var modal = $('#detail-modal');
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { closeDetail(); return; }
+      var btn = ev.target.closest('[data-p]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-p');
+      if (act === 'close') closeDetail();
+      else if (act === 'edit') { closeDetail(); openEditor(p); }
+      else if (act === 'del') {
+        confirmDialog('이 장소를 삭제할까요?', esc(p.name), '삭제', function () {
+          state.places = state.places.filter(function (x) { return x.id !== p.id; });
+          saveState();
+          closeDetail();
+          selectedId = null;
+          renderSheet();
+          renderMap();
+          if (currentTab === 'trip') renderTrip();
+          toast('삭제했어요');
+        }, true);
+      } else if (act === 'rebnd') {
+        refetchBoundary(p);
+      }
+    });
+  }
+
+  function closeDetail() {
+    var root = $('#modal-root');
+    if (root) root.innerHTML = '';
+  }
+
+  function refetchBoundary(p) {
+    closeDetail();
+    toast('경계를 다시 찾는 중…', 1600);
+    resolveBoundary(p.lat, p.lon, { cc: p.cc, addr: null }).then(function (res) {
+      if (!res.chosen) { toast('경계를 찾지 못했어요'); return; }
+      var id = saveBoundary(res.chosen);
+      if (!id) { toast('경계를 저장하지 못했어요'); return; }
+      p.boundaryId = id;
+      p.bndName = res.chosen.name;
+      p.bndLevel = res.chosen.level;
+      if (!p.country && res.country) p.country = res.country;
+      if (!p.cc && res.cc) p.cc = res.cc;
+      rememberCoord(p.lat, p.lon, id);
+      saveState();
+      renderMap();
+      renderSheet();
+      toast((res.chosen.name || '경계') + ' 로 표시했어요');
+    }, function () { toast('경계를 찾지 못했어요'); });
+  }
+
+  /* ============================================================
+     9. 여행 기록
+     ============================================================ */
+  function tripDays(t) {
+    var days = [];
+    var s = parseISO(t.start), e = parseISO(t.end);
+    if (!s || !e || e < s) return days;
+    var d = new Date(s.getTime()), n = 1;
+    while (d <= e && days.length < 400) {
+      days.push({ iso: isoOf(d), el: n++ });
+      d = addDays(d, 1);
+    }
+    return days;
+  }
+
+  function dayInfo(t, iso) {
+    var manual = (t.days && t.days[iso]) || null;
+    var dayPlaces = state.places.filter(function (p) { return p.date === iso; });
+    var visited = dayPlaces.filter(function (p) { return p.category === 'visited'; });
+    var pool = visited.length ? visited : dayPlaces;
+
+    var country = '', city = '', cc = '';
+    if (pool.length) {
+      var cs = tally(pool.map(function (p) { return p.country; }).filter(Boolean));
+      country = cs.length ? cs[0][0] : '';
+      var withCc = pool.filter(function (p) { return p.country === country && p.cc; })[0];
+      cc = withCc ? withCc.cc : '';
+      var ct = tally(pool.map(function (p) { return p.city; }).filter(Boolean));
+      city = ct.length ? ct[0][0] : '';
+    }
+    if (manual && manual.manual) {
+      country = manual.country || '';
+      city = manual.city || '';
+      cc = manual.cc || '';
+    } else if (!country && t.country) {
+      country = t.country;
+      cc = t.cc || '';
+      if (!city && t.city) city = t.city;
+    }
+    return { country: country, city: city, cc: cc, count: pool.length, places: pool };
+  }
+
+  function knownCountries() {
+    var m = new Map();
+    state.places.forEach(function (p) {
+      if (p.country && !m.has(p.country)) m.set(p.country, p.cc || '');
+    });
+    state.trips.forEach(function (t) {
+      if (t.country && !m.has(t.country)) m.set(t.country, t.cc || '');
+      Object.keys(t.days || {}).forEach(function (iso) {
+        var d = t.days[iso];
+        if (d && d.country && !m.has(d.country)) m.set(d.country, d.cc || '');
+      });
+    });
+    return Array.from(m.entries()).map(function (e) { return { name: e[0], cc: e[1] }; });
+  }
+
+  function knownCities() {
+    var s = new Set();
+    state.places.forEach(function (p) { if (p.city) s.add(p.city); });
+    state.trips.forEach(function (t) {
+      if (t.city) s.add(t.city);
+      Object.keys(t.days || {}).forEach(function (iso) {
+        var d = t.days[iso];
+        if (d && d.city) s.add(d.city);
+      });
+    });
+    return Array.from(s);
+  }
+
+  function collectTravel() {
+    var countries = new Map(), cities = new Set();
+    state.trips.forEach(function (t) {
+      tripDays(t).forEach(function (d) {
+        var info = dayInfo(t, d.iso);
+        if (info.country && !countries.has(info.country)) countries.set(info.country, info.cc || '');
+        if (info.city) cities.add(info.city);
+      });
+    });
+    state.places.forEach(function (p) {
+      if (p.category !== 'visited') return;
+      if (p.country && !countries.has(p.country)) countries.set(p.country, p.cc || '');
+      if (p.city) cities.add(p.city);
+    });
+    return { countries: Array.from(countries.entries()), cities: Array.from(cities) };
+  }
+
+  function summaryHtml() {
+    var tr = collectTravel();
+    var flags = tr.countries.map(function (c) { return flag(c[1]); }).join(' ');
+    var visited = state.places.filter(function (p) { return p.category === 'visited'; }).length;
+    var title = tr.countries.length
+      ? tr.countries.length + '개국 ' + tr.cities.length + '개 도시를 담았어요'
+      : '아직 여행 기록이 없어요';
+    return '<div class="summary">' +
+      '<div class="s-flags">' + (flags || '🧳') + '</div>' +
+      '<div class="s-title">' + esc(title) + '</div>' +
+      '<div class="s-stats">' +
+        '<div class="s-stat"><b>' + state.trips.length + '</b><span>여행</span></div>' +
+        '<div class="s-stat"><b>' + visited + '</b><span>다녀온 곳</span></div>' +
+        '<div class="s-stat"><b>' + (state.places.length - visited) + '</b><span>가고 싶은 곳</span></div>' +
+      '</div></div>';
+  }
+
+  function dayRowHtml(t, d, info) {
+    var empty = !info.country;
+    return '<button class="day-row' + (empty ? ' is-empty' : '') + '" type="button" ' +
+      'data-tripday="' + esc(t.id) + '" data-day="' + esc(d.iso) + '">' +
+      '<span class="day-badge">D' + d.el + '</span>' +
+      '<span class="day-date">' + fmtDay(d.iso) + '</span>' +
+      '<span class="day-place">' +
+        '<span class="day-country">' +
+          (info.country ? '<span class="flag">' + flag(info.cc) + '</span>' + esc(info.country) : '국가 미정') +
+        '</span>' +
+        (info.city ? '<span class="day-city">' + esc(info.city) + '</span>' : '') +
+      '</span>' +
+      '<span class="day-n">' + (info.count ? info.count + '곳' : '') + '</span>' +
+      '<span class="day-chevron"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></span>' +
+      '</button>';
+  }
+
+  function tripCardHtml(t) {
+    var days = tripDays(t);
+    var infos = days.map(function (d) { return { d: d, info: dayInfo(t, d.iso) }; });
+    var ccs = [];
+    infos.forEach(function (x) { if (x.info.cc && ccs.indexOf(x.info.cc) < 0) ccs.push(x.info.cc); });
+    var flags = ccs.map(flag).join(' ');
+    var stats = infos.reduce(function (n, x) { return n + x.info.count; }, 0);
+
+    return '<article class="trip-card">' +
+      '<div class="trip-head">' +
+        '<div class="trip-emoji">🧳</div>' +
+        '<div class="trip-main">' +
+          '<div class="trip-title">' + esc(t.title || '여행') + '</div>' +
+          '<div class="trip-dates">' + esc(fmtDateLong(t.start)) + ' – ' + esc(fmtDateShort(t.end, t.start)) +
+            ' · ' + stats + '곳</div>' +
+          '<div class="trip-flags">' + (flags || '<span style="color:var(--ink-3);font-size:11px">국가 미정</span>') + '</div>' +
+        '</div>' +
+        '<div class="trip-side">' +
+          '<span class="trip-days-badge">' + days.length + '일</span>' +
+          '<button class="trip-del" type="button" data-trip-edit="' + esc(t.id) + '">편집</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="day-list">' +
+        (days.length ? infos.map(function (x) { return dayRowHtml(t, x.d, x.info); }).join('')
+          : '<div class="empty-block">날짜를 확인해 주세요</div>') +
+      '</div>' +
+    '</article>';
+  }
+
+  function renderTrip() {
+    var box = $('#trip-screen');
+    if (!box) return;
+    var trips = state.trips.slice().sort(function (a, b) {
+      return String(b.start || '').localeCompare(String(a.start || ''));
+    });
+    box.innerHTML =
+      '<div class="screen-head"><div><h2>여행 기록</h2>' +
+        '<p>Day별로 어느 나라에 있었는지 남겨 보세요</p></div>' +
+        '<button class="btn-primary" type="button" id="btn-add-trip">+ 새 여행</button></div>' +
+      summaryHtml() +
+      (trips.length
+        ? trips.map(tripCardHtml).join('')
+        : '<div class="empty-block"><span class="big">🧳</span>아직 여행 기록이 없어요.<br>' +
+          '‘새 여행’으로 날짜를 정하면<br>Day별 국가가 자동으로 채워져요.</div>');
+  }
+
+  function openTripEditor(trip) {
+    var t = trip || null;
+    var start = t ? t.start : todayISO();
+    var end = t ? t.end : isoOf(addDays(new Date(), 2));
+    var root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML =
+      '<div class="modal" id="trip-modal"><div class="modal-panel">' +
+        '<div class="modal-head"><button class="link" type="button" data-t="cancel">취소</button>' +
+        '<h2>' + (t ? '여행 수정' : '새 여행') + '</h2>' +
+        '<button class="save" type="button" data-t="save">저장</button></div>' +
+        '<div class="modal-body">' +
+          '<div class="field"><label for="t-title">여행 이름</label>' +
+            '<input class="input" id="t-title" type="text" placeholder="예: 겨울 안시 여행" ' +
+            'value="' + esc(t ? (t.title || '') : '') + '"></div>' +
+          '<div class="field"><span class="field-label">기간</span>' +
+            '<div style="display:flex;gap:8px">' +
+              '<input class="input" id="t-start" type="date" value="' + esc(start) + '">' +
+              '<input class="input" id="t-end" type="date" value="' + esc(end) + '">' +
+            '</div></div>' +
+          '<div class="field"><label for="t-country">대표 국가 (선택)</label>' +
+            '<input class="input" id="t-country" type="text" list="dl-country" placeholder="예: 프랑스" ' +
+            'value="' + esc(t ? (t.country || '') : '') + '">' +
+            '<datalist id="dl-country">' +
+              knownCountries().map(function (c) { return '<option value="' + esc(c.name) + '">'; }).join('') +
+            '</datalist>' +
+            '<p class="sub" style="margin-top:6px;font-size:11.5px;color:var(--ink-3)">' +
+              '기록이 없는 날은 이 나라로 표시돼요.</p></div>' +
+          (t ? '<button class="link-btn" type="button" data-t="del" style="color:#A3342A">이 여행 삭제</button>' : '') +
+        '</div>' +
+      '</div></div>';
+
+    var modal = $('#trip-modal');
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { modal.remove(); return; }
+      var btn = ev.target.closest('[data-t]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-t');
+      if (act === 'cancel') { modal.remove(); return; }
+      if (act === 'del') {
+        confirmDialog('이 여행을 삭제할까요?', esc(t.title || '여행'), '삭제', function () {
+          state.trips = state.trips.filter(function (x) { return x.id !== t.id; });
+          saveState();
+          modal.remove();
+          renderTrip();
+          toast('삭제했어요');
+        }, true);
+        return;
+      }
+      if (act === 'save') {
+        var title = ($('#t-title').value || '').trim();
+        var st = $('#t-start').value;
+        var en = $('#t-end').value;
+        var cname = ($('#t-country').value || '').trim();
+        if (!st || !en) { toast('기간을 정해 주세요'); return; }
+        if (parseISO(en) < parseISO(st)) { toast('끝나는 날이 시작일보다 빨라요'); return; }
+        var cc = '';
+        knownCountries().forEach(function (c) { if (c.name === cname) cc = c.cc || ''; });
+        if (t) {
+          t.title = title || t.title;
+          t.start = st; t.end = en;
+          t.country = cname; t.cc = cc;
+        } else {
+          state.trips.push({
+            id: uid('t'), title: title || defaultTripTitle(st),
+            start: st, end: en, country: cname, cc: cc, days: {}, createdAt: Date.now()
+          });
+        }
+        saveState();
+        modal.remove();
+        renderTrip();
+        toast('여행을 저장했어요');
+      }
+    });
+  }
+
+  function defaultTripTitle(iso) {
+    var d = parseISO(iso) || new Date();
+    return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 여행';
+  }
+
+  function openDayEditor(tripId, iso) {
+    var t = state.trips.filter(function (x) { return x.id === tripId; })[0];
+    if (!t) return;
+    var info = dayInfo(t, iso);
+    var manual = (t.days && t.days[iso]) || {};
+    var root = $('#modal-root');
+    if (!root) return;
+
+    var datalist = knownCountries().map(function (c) {
+      return '<option value="' + esc(c.name) + '">';
+    }).join('');
+    var cityList = knownCities().map(function (c) {
+      return '<option value="' + esc(c) + '">';
+    }).join('');
+
+    root.innerHTML =
+      '<div class="modal" id="day-modal"><div class="modal-panel">' +
+        '<div class="modal-head"><button class="link" type="button" data-d="cancel">닫기</button>' +
+        '<h2>Day 기록</h2><button class="save" type="button" data-d="save">저장</button></div>' +
+        '<div class="modal-body">' +
+          '<div class="detail-top">' +
+            '<div class="detail-emoji">' + (info.cc ? flag(info.cc) : '🗓') + '</div>' +
+            '<div><div class="detail-name" style="font-size:16px">' + esc(fmtDateLong(iso)) + '</div>' +
+              '<div class="detail-sub">' + esc(t.title || '여행') + ' · ' +
+              (info.count ? info.count + '곳 기록' : '기록 없음') + '</div></div>' +
+          '</div>' +
+          '<div class="field"><label for="d-country">국가</label>' +
+            '<input class="input" id="d-country" type="text" list="dl-dc" placeholder="예: 프랑스" ' +
+            'value="' + esc(manual.manual ? (manual.country || '') : info.country) + '">' +
+            '<datalist id="dl-dc">' + datalist + '</datalist></div>' +
+          '<div class="field"><label for="d-city">도시 · 지역</label>' +
+            '<input class="input" id="d-city" type="text" list="dl-dci" placeholder="예: 안시" ' +
+            'value="' + esc(manual.manual ? (manual.city || '') : info.city) + '">' +
+            '<datalist id="dl-dci">' + cityList + '</datalist></div>' +
+          '<div class="field"><label for="d-note">메모</label>' +
+            '<textarea class="textarea" id="d-note" rows="2" placeholder="그날의 기억">' +
+            esc(manual.note || '') + '</textarea></div>' +
+          (info.places.length
+            ? '<div class="field"><span class="field-label">이날 담은 곳</span>' +
+              '<div class="results">' + info.places.map(function (p) {
+                var tt = TYPES[p.type] || TYPES.other;
+                return '<div class="result"><span class="result-pin">' + tt.emoji + '</span>' +
+                  '<span class="result-main"><span class="result-name">' + esc(p.name) + '</span>' +
+                  '<span class="result-sub">' + esc(tt.label) + (p.city ? ' · ' + esc(p.city) : '') +
+                  '</span></span></div>';
+              }).join('') + '</div></div>'
+            : '') +
+          '<button class="link-btn" type="button" data-d="auto">기록에서 자동으로 채우기</button>' +
+        '</div>' +
+      '</div></div>';
+
+    var modal = $('#day-modal');
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { modal.remove(); return; }
+      var btn = ev.target.closest('[data-d]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-d');
+      if (act === 'cancel') { modal.remove(); return; }
+      if (act === 'auto') {
+        if (t.days) delete t.days[iso];
+        saveState();
+        modal.remove();
+        renderTrip();
+        toast('기록에서 다시 채웠어요');
+        return;
+      }
+      if (act === 'save') {
+        var country = ($('#d-country').value || '').trim();
+        var city = ($('#d-city').value || '').trim();
+        var note = ($('#d-note').value || '').trim();
+        var cc = '';
+        knownCountries().forEach(function (c) { if (c.name === country) cc = c.cc || ''; });
+        if (!country && !city && !note) {
+          if (t.days) delete t.days[iso];
+        } else {
+          t.days = t.days || {};
+          t.days[iso] = { country: country, city: city, note: note, cc: cc, manual: true };
+        }
+        saveState();
+        modal.remove();
+        renderTrip();
+        toast('Day 기록을 저장했어요');
+      }
+    });
+  }
+
+  /* ============================================================
+     10. 설정
+     ============================================================ */
+  function storageBytes() {
+    var n = 0;
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('tm_') === 0) n += (localStorage.getItem(k) || '').length;
+      }
+    } catch (e) {}
+    return n;
+  }
+
+  function renderSettings() {
+    var box = $('#settings-screen');
+    if (!box) return;
+    var visited = state.places.filter(function (p) { return p.category === 'visited'; }).length;
+    var bCount = Object.keys(bmeta).length;
+    var kb = Math.round(storageBytes() / 1024);
+    var isStandalone = (typeof window !== 'undefined' && window.navigator && window.navigator.standalone) ||
+      (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+
+    box.innerHTML =
+      '<div class="screen-head"><div><h2>설정</h2>' +
+        '<p>내 기록은 이 기기 브라우저에만 저장돼요</p></div></div>' +
+
+      '<div class="card"><h3>데이터</h3>' +
+        '<button class="row-item" type="button" data-s="export">' +
+          '<span><span class="r-label">백업 내보내기</span>' +
+          '<span class="r-sub">장소·여행·경계를 JSON 파일로</span></span>' +
+          '<span class="r-value">JSON</span></button>' +
+        '<button class="row-item" type="button" data-s="import">' +
+          '<span><span class="r-label">백업 가져오기</span>' +
+          '<span class="r-sub">내보낸 파일로 복원</span></span>' +
+          '<span class="r-value">불러오기</span></button>' +
+        '<div class="row-item"><span><span class="r-label">지금 담긴 것</span>' +
+          '<span class="r-sub">장소 ' + state.places.length + '곳 (다녀온 ' + visited + ') · 여행 ' +
+          state.trips.length + '개 · 경계 ' + bCount + '개 · 약 ' + kb + 'KB</span></span></div>' +
+        '<input type="file" id="file-import" accept="application/json,.json" hidden>' +
+      '</div>' +
+
+      '<div class="card"><h3>지도</h3>' +
+        '<button class="row-item" type="button" data-s="toggle-bnd">' +
+          '<span><span class="r-label">경계 색칠</span>' +
+          '<span class="r-sub">동·도시 단위로 색을 채워요</span></span>' +
+          '<span class="switch" aria-checked="' + !!state.settings.showBoundaries + '"></span></button>' +
+        '<button class="row-item" type="button" data-s="clear-bnd">' +
+          '<span><span class="r-label">저장된 경계 비우기</span>' +
+          '<span class="r-sub">장소는 그대로, 색칠 도형만 삭제</span></span>' +
+          '<span class="r-value">' + bCount + '개</span></button>' +
+      '</div>' +
+
+      '<div class="card"><h3>홈 화면에 추가</h3>' +
+        '<p class="sub">' +
+          (isStandalone
+            ? '앱처럼 열려 있어요. 홈 화면 아이콘으로 언제든 다시 열 수 있어요.'
+            : 'Safari 하단의 공유 버튼 → ‘홈 화면에 추가’를 누르면<br>' +
+              '주소창 없이 앱처럼 열려요.') +
+        '</p></div>' +
+
+      '<div class="card"><h3>정보</h3>' +
+        '<div class="row-item"><span class="r-label">버전</span>' +
+          '<span class="r-value">' + APP_VERSION + '</span></div>' +
+        '<p class="sub" style="margin-top:8px">' +
+          '지도 · 검색: © OpenStreetMap contributors, Nominatim<br>' +
+          '타일: © CARTO, © OpenStreetMap<br>' +
+          '이 앱은 개인용이며, 입력한 장소는 기기 안(localStorage)에만 저장돼요.' +
+        '</p></div>' +
+
+      '<div class="card" style="border-color:rgba(180,50,40,.18)">' +
+        '<button class="row-item" type="button" data-s="reset" style="border-bottom:0">' +
+          '<span><span class="r-label" style="color:#A3342A">모든 데이터 삭제</span>' +
+          '<span class="r-sub">장소·여행·경계를 모두 지웁니다</span></span></button>' +
+      '</div>' +
+      '<p class="sub" style="text-align:center;color:var(--ink-3);font-size:11px;margin-top:6px">' +
+        '여행 지도 · made for 박지유</p>';
+
+    var file = $('#file-import');
+    if (file) file.addEventListener('change', onImportFile);
+  }
+
+  function exportData() {
+    var boundaries = {};
+    Object.keys(bmeta).forEach(function (id) {
+      var g = readBoundaryGeom(id);
+      if (g) boundaries[id] = { meta: bmeta[id], geom: g };
+    });
+    var payload = {
+      app: 'travel-map',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      state: state,
+      boundaries: boundaries
+    };
+    var text = JSON.stringify(payload);
+    var fname = 'travel-map-backup-' + todayISO().replace(/-/g, '') + '.json';
+
+    try {
+      var file = new File([text], fname, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: '여행 지도 백업' }).then(function () {
+          toast('백업 파일을 공유했어요');
+        }, function (err) {
+          if (err && err.name === 'AbortError') return;   // 사용자가 공유를 취소
+          downloadText(text, fname);
+        });
+        return;
+      }
+    } catch (e) { /* share 미지원 → 다운로드 */ }
+    downloadText(text, fname);
+  }
+
+  function downloadText(text, fname) {
+    try {
+      var blob = new Blob([text], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 1500);
+      toast('백업 파일을 저장했어요');
+    } catch (e) {
+      toast('백업 파일을 만들지 못했어요');
+    }
+  }
+
+  function onImportFile(ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data = null;
+      try { data = JSON.parse(String(reader.result)); } catch (e) { toast('JSON 파일을 읽지 못했어요'); return; }
+      var st = data && data.state ? data.state : (data && Array.isArray(data.places) ? data : null);
+      if (!st || !Array.isArray(st.places)) { toast('여행 지도 백업 파일이 아니에요'); return; }
+      confirmDialog('백업을 가져올까요?',
+        '지금 기기에 있는 장소 ' + state.places.length + '곳이 백업 파일의 장소 ' +
+        st.places.length + '곳으로 바뀝니다.',
+        '가져오기', function () {
+          state.places = st.places || [];
+          state.trips = st.trips || [];
+          state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, st.settings || {});
+          if (data.boundaries && typeof data.boundaries === 'object') {
+            Object.keys(data.boundaries).forEach(function (id) {
+              var entry = data.boundaries[id];
+              if (!entry || !isPolygonGeom(entry.geom)) return;
+              var geom = shrinkGeom(entry.geom, MAX_BND_PTS);
+              if (lsSet(K_BND + id, geom)) {
+                bmeta[id] = entry.meta || { id: id, ts: Date.now() };
+                geomCache[id] = geom;
+              }
+            });
+            lsSet(K_BIDX, bmeta);
+          }
+          normalizeState();
+          saveState();
+          renderSheet();
+          renderFilters();
+          renderMap({ fit: true });
+          renderTrip();
+          renderSettings();
+          toast('백업을 가져왔어요');
+        }, false);
+    };
+    reader.readAsText(f);
+    ev.target.value = '';
+  }
+
+  function clearBoundaries() {
+    confirmDialog('저장된 경계를 비울까요?',
+      '색칠된 경계 도형만 지웁니다. 장소 기록은 그대로 남아요.<br>' +
+      '필요하면 장소 상세에서 ‘경계 다시 찾기’로 다시 채울 수 있어요.',
+      '비우기', function () {
+        Object.keys(bmeta).forEach(function (id) { lsDel(K_BND + id); });
+        bmeta = {}; geomCache = {}; bindex = {};
+        lsSet(K_BIDX, bmeta);
+        lsSet(K_BINDEX, bindex);
+        state.places.forEach(function (p) {
+          p.boundaryId = null; p.bndName = ''; p.bndLevel = '';
+        });
+        saveState();
+        renderMap();
+        renderSettings();
+        toast('경계를 비웠어요');
+      }, true);
+  }
+
+  function resetAll() {
+    confirmDialog('모든 데이터를 삭제할까요?',
+      '장소 ' + state.places.length + '곳과 여행 ' + state.trips.length +
+      '개가 사라지고 되돌릴 수 없어요.<br>먼저 백업을 내보내는 걸 권해요.',
+      '모두 삭제', function () {
+        try {
+          var keys = [];
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (k && k.indexOf('tm_') === 0) keys.push(k);
+          }
+          keys.forEach(function (k) { lsDel(k); });
+        } catch (e) {}
+        state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
+        bmeta = {}; bindex = {}; geomCache = {};
+        saveState();
+        renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
+        renderTrip(); renderSettings();
+        toast('모두 삭제했어요');
+      }, true);
+  }
+
+  /* ============================================================
+     11. 공통 UI (토스트 · 확인창 · 탭)
+     ============================================================ */
+  var toastTimer = null;
+  function toast(msg, ms) {
+    var el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 2300);
+  }
+
+  function confirmDialog(title, bodyHtml, okLabel, onOk, danger) {
+    var root = $('#modal-root');
+    if (!root) return;
+    var id = 'cf-' + Date.now();
+    root.insertAdjacentHTML('beforeend',
+      '<div class="modal" id="' + id + '" style="z-index:80">' +
+        '<div class="modal-panel" style="max-height:auto">' +
+          '<div class="modal-body" style="padding-top:22px">' +
+            '<h3 style="font-size:16px;font-weight:750;margin-bottom:8px">' + esc(title) + '</h3>' +
+            '<p style="font-size:13px;color:var(--ink-2);line-height:1.65">' + bodyHtml + '</p>' +
+            '<div class="detail-actions">' +
+              '<button class="btn-ghost" type="button" data-cf="no" style="flex:1">취소</button>' +
+              '<button class="' + (danger ? 'btn-danger' : 'btn-primary') + '" type="button" data-cf="yes" style="flex:1">' +
+                esc(okLabel) + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>');
+    var modal = document.getElementById(id);
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { modal.remove(); return; }
+      var btn = ev.target.closest('[data-cf]');
+      if (!btn) return;
+      if (btn.getAttribute('data-cf') === 'yes') { modal.remove(); onOk(); }
+      else modal.remove();
+    });
+  }
+
+  function switchTab(name) {
+    currentTab = name;
+    $$('.tab').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-tab') === name);
+    });
+    $$('.view').forEach(function (v) {
+      v.classList.toggle('active', v.id === 'view-' + name);
+    });
+    if (name === 'map') {
+      setTimeout(function () { if (map) map.invalidateSize(); }, 80);
+    } else if (name === 'trip') {
+      renderTrip();
+    } else if (name === 'settings') {
+      renderSettings();
+    }
+  }
+
+  function toggleLayers() {
+    state.settings.showBoundaries = !state.settings.showBoundaries;
+    saveState();
+    var btn = $('#btn-layers');
+    if (btn) btn.setAttribute('aria-pressed', String(state.settings.showBoundaries));
+    renderMap();
+    toast(state.settings.showBoundaries ? '경계 색칠을 켰어요' : '경계 색칠을 껐어요');
+    if (currentTab === 'settings') renderSettings();
+  }
+
+  function afterFilterChange() {
+    selectedId = null;
+    renderFilters();
+    renderSheet();
+    renderMap({ fit: true });
+    if (sheetExpanded) setSheet(false);
+  }
+
+  /* ============================================================
+     12. 초기화
+     ============================================================ */
+  function bindGlobal() {
+    $$('.tab').forEach(function (btn) {
+      btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-tab')); });
+    });
+
+    var layersBtn = $('#btn-layers');
+    if (layersBtn) layersBtn.addEventListener('click', toggleLayers);
+
+    var fab = $('#fab-add');
+    if (fab) fab.addEventListener('click', function () { openEditor(null); });
+
+    var inlineAdd = $('#btn-add-inline');
+    if (inlineAdd) inlineAdd.addEventListener('click', function () { setSheet(false); openEditor(null); });
+
+    bindSheet();
+
+    var pickCancel = $('#pick-cancel');
+    if (pickCancel) pickCancel.addEventListener('click', cancelPick);
+    var pickConfirm = $('#pick-confirm');
+    if (pickConfirm) pickConfirm.addEventListener('click', confirmPick);
+
+    var list = $('#place-list');
+    if (list) {
+      list.addEventListener('click', function (ev) {
+        var row = ev.target.closest('.place-row');
+        if (row) openPlaceDetail(row.getAttribute('data-id'));
+      });
+    }
+
+    var catPills = $('#cat-pills');
+    if (catPills) {
+      catPills.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-cat-filter]');
+        if (!b) return;
+        filterCat = b.getAttribute('data-cat-filter');
+        afterFilterChange();
+      });
+    }
+    var typePills = $('#type-pills');
+    if (typePills) {
+      typePills.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-type-filter]');
+        if (!b) return;
+        filterType = b.getAttribute('data-type-filter');
+        afterFilterChange();
+      });
+    }
+
+    var tripScreen = $('#trip-screen');
+    if (tripScreen) {
+      tripScreen.addEventListener('click', function (ev) {
+        if (ev.target.closest('#btn-add-trip')) { openTripEditor(null); return; }
+        var editBtn = ev.target.closest('[data-trip-edit]');
+        if (editBtn) {
+          var t = state.trips.filter(function (x) { return x.id === editBtn.getAttribute('data-trip-edit'); })[0];
+          if (t) openTripEditor(t);
+          return;
+        }
+        var dayRow = ev.target.closest('[data-day]');
+        if (dayRow) {
+          openDayEditor(dayRow.getAttribute('data-tripday'), dayRow.getAttribute('data-day'));
+        }
+      });
+    }
+
+    var setScreen = $('#settings-screen');
+    if (setScreen) {
+      setScreen.addEventListener('click', function (ev) {
+        var btn = ev.target.closest('[data-s]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-s');
+        if (act === 'export') exportData();
+        else if (act === 'import') { var f = $('#file-import'); if (f) f.click(); }
+        else if (act === 'toggle-bnd') toggleLayers();
+        else if (act === 'clear-bnd') clearBoundaries();
+        else if (act === 'reset') resetAll();
+      });
+    }
+
+    window.addEventListener('resize', function () {
+      if (map) setTimeout(function () { map.invalidateSize(); }, 140);
+    });
+    window.addEventListener('orientationchange', function () {
+      if (map) setTimeout(function () { map.invalidateSize(); }, 320);
+    });
+    window.addEventListener('pageshow', function () {
+      if (map) setTimeout(function () { map.invalidateSize(); }, 120);
+    });
+  }
+
+  function registerSW() {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      if (location.protocol !== 'https:') return;
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    } catch (e) {}
+  }
+
+  function init() {
+    loadState();
+
+    if (typeof L === 'undefined') {
+      var m = $('#map');
+      if (m) {
+        m.innerHTML = '<div class="map-fallback">' +
+          '지도를 불러오지 못했어요.<br>인터넷 연결을 확인한 뒤 새로고침해 주세요.<br><br>' +
+          '<span style="font-size:12px;color:var(--ink-3)">장소와 여행 기록은 그대로 저장돼 있어요.</span>' +
+          '</div>';
+      }
+    } else {
+      initMap();
+    }
+
+    bindGlobal();
+    renderFilters();
+    renderSheet();
+    renderMap({ fit: true, home: true });
+
+    var lb = $('#btn-layers');
+    if (lb) lb.setAttribute('aria-pressed', String(!!state.settings.showBoundaries));
+
+    renderTrip();
+    renderSettings();
+    registerSW();
+
+    if (!state.places.length) {
+      setTimeout(function () { toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000); }, 700);
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  }
+
+  /* 테스트용 노출 (브라우저에서는 TM으로 접근) */
+  if (typeof window !== 'undefined') {
+    window.TM = {
+      version: APP_VERSION,
+      __test: {
+        geomContains: geomContains,
+        geomAreaKm2: geomAreaKm2,
+        geomStats: geomStats,
+        simplifyGeom: simplifyGeom,
+        shrinkGeom: shrinkGeom,
+        buildNameCandidates: buildNameCandidates,
+        makeCandidate: makeCandidate,
+        pickBest: pickBest,
+        resolveBoundary: resolveBoundary,
+        normalizeResult: normalizeResult,
+        setHttp: function (fn) { httpFetch = fn; },
+        setDelay: function (ms) { NOM_DELAY = ms; },
+        ui: {
+          reset: function () {
+            state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
+            bmeta = {}; bindex = {}; geomCache = {};
+            filterCat = 'all'; filterType = 'all';
+          },
+          setState: function (s) { state = s; normalizeState(); },
+          getState: function () { return state; },
+          getDraft: function () { return draft; },
+          setDraftPoint: function (lat, lon, addr) {
+            if (!draft) return;
+            draft.lat = lat; draft.lon = lon; draft.addr = addr || '';
+          },
+          setDraft: function (patch) { if (draft) Object.assign(draft, patch); },
+          setFilter: function (c, t) { filterCat = c; filterType = t; },
+          renderSheet: renderSheet,
+          renderFilters: renderFilters,
+          renderTrip: renderTrip,
+          renderSettings: renderSettings,
+          openEditor: openEditor,
+          openPlaceDetail: openPlaceDetail,
+          savePlace: savePlace,
+          doSearch: doSearch,
+          chooseResult: chooseResult,
+          runBoundary: runBoundary,
+          bndLineHtml: bndLineHtml,
+          openCandidatePicker: openCandidatePicker,
+          openTripEditor: openTripEditor,
+          openDayEditor: openDayEditor,
+          tripCardHtml: tripCardHtml,
+          summaryHtml: summaryHtml,
+          dayInfo: dayInfo,
+          tripDays: tripDays,
+          placeRowHtml: placeRowHtml,
+          confirmDialog: confirmDialog,
+          exportData: exportData,
+          clearBoundaries: clearBoundaries,
+          resetAll: resetAll,
+          storageBytes: storageBytes
+        }
+      }
+    };
+  }
+})();
