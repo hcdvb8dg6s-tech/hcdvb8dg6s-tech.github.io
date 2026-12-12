@@ -62,7 +62,7 @@ Day 행을 누르면 그날의 나라·도시·메모를 직접 고칠 수 있�
 ## 데이터와 개인정보
 
 - 장소·여행·경계는 모두 브라우저 `localStorage`에만 저장됩니다. 서버로 보내지 않아요.
-- 지도 검색·경계 조회는 [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/)에, 지도 그림은 [CARTO](https://carto.com/) 타일에 요청합니다. 이때 검색어와 좌표가 해당 서비스에 전달됩니다.
+- 지도 검색·경계 조회는 [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/)에, 지도 그림은 [OpenStreetMap](https://www.openstreetmap.org/) 타일 서버에 요청합니다. 이때 검색어와 좌표가 해당 서비스에 전달됩니다.
 - 아이폰 Safari에서 ‘웹사이트 데이터 지우기’를 하면 기록도 사라지니, 가끔 백업해 두세요.
 - 시크릿 모드에서는 저장 공간이 작아 경계 도형이 일부만 저장될 수 있어요.
 
@@ -72,4 +72,4 @@ Day 행을 누르면 그날의 나라·도시·메모를 직접 고칠 수 있�
 - Nominatim 예절상 요청 간격을 1.1초로 두었기 때문에, 위치를 고른 뒤 경계가 칠해지기까지 1~4초쯤 걸릴 수 있어요.
 - 인터넷이 끊기면 지도 타일과 검색은 동작하지 않지만, 저장된 장소 목록과 여행 기록은 그대로 볼 수 있습니다.
 
-지도 · 검색 데이터 © OpenStreetMap contributors (ODbL) · 타일 © CARTO
+지도 · 검색 데이터 © OpenStreetMap contributors (ODbL) · 타일 © OpenStreetMap
