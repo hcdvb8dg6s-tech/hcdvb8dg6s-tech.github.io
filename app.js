@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.2';
+  var APP_VERSION = '1.1.3';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -1593,6 +1593,296 @@
   }
 
   /* ============================================================
+     7.5 링크로 장소 담기 (#add= · ?add=)
+     ── 브리핑·메시지에서 만든 링크 한 번으로 장소를 담는다.
+        · #add=<base64url(UTF-8 JSON)>   또는   ?add=...
+        · JSON 하나({...}) 또는 여러 개([{...}, {...}])
+        · 이미 담긴 곳(이름 + 좌표)은 겹쳐 담지 않고 그 자리만 보여 준다
+        · 링크 값은 주소창에서 바로 지워 새로고침해도 다시 담기지 않는다
+     ============================================================ */
+  var ADD_MAX = 30;
+  var ADD_RAW_MAX = 20000;
+
+  function txt(v, max) {
+    var s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    return s.length > max ? s.slice(0, max).trim() : s;
+  }
+
+  /* base64url → UTF-8 문자열 (쓸 수 없으면 null) */
+  function b64urlText(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s || s.length > ADD_RAW_MAX) return null;
+    try { s = decodeURIComponent(s); } catch (e) { /* % 없는 값은 그대로 */ }
+    s = s.replace(/-/g, '+').replace(/_/g, '/');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s) || s.length % 4 === 1) return null;
+    while (s.length % 4) s += '=';
+    var bin;
+    try { bin = atob(s); } catch (e2) { return null; }
+    var bytes = [];
+    for (var i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i) & 255);
+    try {
+      if (typeof TextDecoder === 'function') {
+        return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+      }
+    } catch (e3) { return null; }          // UTF-8 이 아닌 바이트는 받지 않음
+    try {
+      return decodeURIComponent(bytes.map(function (b) {
+        return '%' + ('00' + b.toString(16)).slice(-2);
+      }).join(''));
+    } catch (e4) { return null; }
+  }
+
+  /* 주소창의 #add= · ?add= 값 (없으면 '') */
+  function addParamRaw() {
+    var h = String((typeof location !== 'undefined' && location.hash) || '');
+    var m = /[#&]add=([^&]*)/.exec(h);
+    if (m && m[1]) return m[1];
+    var q = String((typeof location !== 'undefined' && location.search) || '');
+    var m2 = /[?&]add=([^&]*)/.exec(q);
+    if (m2 && m2[1]) return m2[1];
+    return '';
+  }
+
+  /* 주소창에서 add 값만 지운다 (다른 해시·쿼리는 그대로) */
+  function stripAddParam() {
+    try {
+      var u = new URL(location.href);
+      var changed = false;
+      if (u.search && /[?&]add=/.test(u.search)) {
+        var rest = u.search.replace(/^\?/, '').split('&').filter(function (kv) {
+          return kv && kv.split('=')[0] !== 'add';
+        });
+        u.search = rest.length ? '?' + rest.join('&') : '';
+        changed = true;
+      }
+      if (/^#add=/.test(u.hash)) { u.hash = ''; changed = true; }
+      if (changed && typeof history !== 'undefined' && history.replaceState) {
+        history.replaceState(history.state, '', u.pathname + (u.search || '') + (u.hash || ''));
+      }
+    } catch (e) {}
+  }
+
+  /* 장소 하나 검사·정리 — 쓸 수 없는 값이면 null */
+  function importablePlace(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var name = txt(raw.name, 120);
+    if (!name) return null;
+    var lat = Number(raw.lat), lon = Number(raw.lon);
+    if (!isFinite(lat) || !isFinite(lon)) return null;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    if (lat === 0 && lon === 0) return null;              // 빈 좌표
+
+    var p = {
+      name: name,
+      lat: Math.round(lat * 1e6) / 1e6,
+      lon: Math.round(lon * 1e6) / 1e6,
+      type: TYPES[raw.type] ? raw.type : 'other',
+      category: (raw.category === 'visited' || raw.category === 'wish') ? raw.category : 'wish',
+      addr: txt(raw.addr, 200),
+      memo: txt(raw.memo, 500),
+      country: txt(raw.country, 60),
+      cc: txt(raw.cc, 2).toLowerCase(),
+      city: txt(raw.city, 60),
+      boundaryId: null
+    };
+    var link = normalizeLink(raw.link);        // http(s) 만 — javascript: 등은 버림
+    if (link) p.link = link;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || ''))) {
+      var dt = parseISO(raw.date);
+      if (dt && isoOf(dt) === raw.date) p.date = raw.date;      // 2026-13-99 같은 값은 버림
+    }
+    var r = Number(raw.rating);
+    if (isFinite(r) && r >= 1 && r <= 5) p.rating = Math.round(r);
+    return p;
+  }
+
+  function normName(s) {
+    return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  /* 같은 이름 + 0.0005° 이내면 이미 담긴 곳 */
+  function findSavedPlace(name, lat, lon) {
+    var n = normName(name);
+    for (var i = 0; i < state.places.length; i++) {
+      var p = state.places[i];
+      if (normName(p.name) !== n) continue;
+      if (Math.abs(p.lat - lat) < 0.0005 && Math.abs(p.lon - lon) < 0.0005) return p;
+    }
+    return null;
+  }
+
+  /* #add 값 → 장소 원본 배열 (읽을 수 없으면 null) */
+  function decodeAddList(raw) {
+    var text = b64urlText(raw);
+    if (!text) return null;
+    var data;
+    try { data = JSON.parse(text); } catch (e) { return null; }
+    if (data == null) return null;
+    var arr = Array.isArray(data) ? data : [data];
+    if (!arr.length || arr.length > ADD_MAX) return null;
+    return arr;
+  }
+
+  function objParticle(name) {
+    var s = String(name || '').trim();
+    var ch = s.charCodeAt(s.length - 1);
+    if (ch >= 0xAC00 && ch <= 0xD7A3) return ((ch - 0xAC00) % 28) ? '을' : '를';
+    return '을';
+  }
+
+  function subParticle(name) {
+    var s = String(name || '').trim();
+    var ch = s.charCodeAt(s.length - 1);
+    if (ch >= 0xAC00 && ch <= 0xD7A3) return ((ch - 0xAC00) % 28) ? '은' : '는';
+    return '은';
+  }
+
+  function shortName(n) {
+    n = String(n == null ? '' : n).replace(/\s+/g, ' ').trim();
+    return n.length > 18 ? n.slice(0, 18) + '…' : n;
+  }
+
+  /* 담은 결과를 한 줄로 */
+  function importToast(added, dup) {
+    var names = function (list) {
+      return list.map(function (p) { return shortName(p.name); }).join(', ');
+    };
+    if (!added.length && !dup.length) return '링크에 담긴 장소 정보를 읽지 못했어요';
+    var parts = [];
+    if (added.length === 1) {
+      var c = CATS[added[0].category] || CATS.wish;
+      parts.push('‘' + added[0].name + '’' + objParticle(added[0].name) + ' ' + c.label + '에 저장했어요');
+    } else if (added.length > 1) {
+      parts.push(added.length + '곳을 지도에 저장했어요 (' + names(added) + ')');
+    }
+    if (dup.length === 1) {
+      parts.push('‘' + shortName(dup[0].name) + '’' + subParticle(dup[0].name) + ' 이미 저장되어 있어요');
+    } else if (dup.length > 1) {
+      parts.push(dup.length + '곳은 이미 저장되어 있어요 (' + names(dup) + ')');
+    }
+    return parts.join(' · ');
+  }
+
+  /* 메모리에 있는 경계 중 이 점을 품는 가장 좁은 것 (같은 동네면 다시 조회하지 않는다) */
+  function cachedBoundaryAt(lat, lon) {
+    var ids = Object.keys(bmeta), best = null;
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      var g = readBoundaryGeom(id);
+      if (!g || !geomContains(g, lon, lat)) continue;
+      var area = (bmeta[id] && bmeta[id].area) || 0;
+      if (!best || area < best.area) best = { id: id, area: area };
+    }
+    return best ? best.id : null;
+  }
+
+  /* 담은 곳들의 동네 경계를 차례로 찾아 칠한다 (Nominatim 1.1초 간격은 nomRequest가 지킨다) */
+  function runImportBoundaries(list) {
+    var i = 0, got = [];
+    function step() {
+      if (i >= list.length) return Promise.resolve(got);
+      var p = list[i++];
+      if (p.boundaryId) return step();
+      var cached = lookupBoundaryNear(p.lat, p.lon) || cachedBoundaryAt(p.lat, p.lon);
+      if (cached) {
+        p.boundaryId = cached;
+        p.bndName = (bmeta[cached] && bmeta[cached].name) || '';
+        p.bndLevel = (bmeta[cached] && bmeta[cached].level) || '';
+        if (p.bndName && got.indexOf(p.bndName) < 0) got.push(p.bndName);
+        return step();
+      }
+      return resolveBoundary(p.lat, p.lon, { cc: p.cc }).then(function (res) {
+        if (res && res.chosen) {
+          var id = saveBoundary(res.chosen);
+          if (id) {
+            p.boundaryId = id;
+            p.bndName = res.chosen.name || '';
+            p.bndLevel = res.chosen.level || '';
+            if (!p.country && res.country) p.country = res.country;
+            if (!p.cc && res.cc) p.cc = res.cc;
+            rememberCoord(p.lat, p.lon, id);
+            if (p.bndName && got.indexOf(p.bndName) < 0) got.push(p.bndName);
+          }
+        }
+        return step();
+      }, function () { return step(); });
+    }
+    return step().then(function (names) {
+      if (names.length) {
+        saveState();
+        renderMap();
+        renderSheet();
+        toast(names.length === 1
+          ? '‘' + names[0] + '’ 경계까지 칠했어요'
+          : names.join(' · ') + ' 경계까지 칠했어요', 2000);
+      }
+      return names;
+    });
+  }
+
+  /* 링크에 담긴 장소들을 저장한다 — 겹치는 곳은 건너뛴다 */
+  function importPlaces(list) {
+    var now = Date.now();
+    var added = [], dup = [];
+    list.forEach(function (raw) {
+      var p = importablePlace(raw);
+      if (!p) return;
+      var hit = findSavedPlace(p.name, p.lat, p.lon);
+      if (hit) { dup.push(hit); return; }
+      p.id = uid('p');
+      p.createdAt = now;
+      p.updatedAt = now;
+      state.places.push(p);
+      added.push(p);
+    });
+
+    if (added.length) {
+      saveState();
+      filterCat = 'all'; filterType = 'all';       // 새로 담은 곳이 가려지지 않게
+      selectedId = added[0].id;
+      if (currentTab !== 'map' && typeof switchTab === 'function') switchTab('map');
+      setSheet(false);
+      renderFilters();
+      renderSheet();
+      renderMap();
+      if (map) {
+        if (added.length === 1) flyToPlace(added[0]);
+        else {
+          try {
+            var b = L.latLngBounds(added.map(function (p) { return [p.lat, p.lon]; }));
+            if (b && b.isValid && b.isValid()) map.fitBounds(b.pad(0.6), { maxZoom: 15 });
+          } catch (e) {}
+        }
+      }
+      if (currentTab === 'trip') renderTrip();
+    } else if (dup.length) {
+      selectedId = dup[0].id;
+      if (currentTab !== 'map' && typeof switchTab === 'function') switchTab('map');
+      renderSheet();
+      renderMap();
+      if (map) flyToPlace(dup[0]);
+    }
+
+    toast(importToast(added, dup), 3200);
+
+    if (added.length) {
+      try { runImportBoundaries(added); } catch (e) {}
+    }
+    return { added: added, dup: dup };
+  }
+
+  /* 주소에 #add= · ?add= 가 있으면 담고 주소를 비운다. 담았으면 true */
+  function handleAddLink() {
+    var raw = addParamRaw();
+    if (!raw) return false;
+    stripAddParam();                       // 먼저 지워 새로고침해도 다시 담기지 않게
+    var list = decodeAddList(raw);
+    if (!list) { toast('링크에 담긴 장소 정보를 읽지 못했어요', 3000); return true; }
+    importPlaces(list);
+    return true;
+  }
+
+  /* ============================================================
      8. 장소 상세
      ============================================================ */
   function openPlaceDetail(id) {
@@ -2917,6 +3207,9 @@
     var layersBtn = $('#btn-layers');
     if (layersBtn) layersBtn.addEventListener('click', toggleLayers);
 
+    // 앱을 켜 둔 채로 #add= 링크를 다시 열어도 담긴다
+    window.addEventListener('hashchange', function () { handleAddLink(); });
+
     var chip = $('#cloud-chip');
     if (chip) chip.addEventListener('click', function () { switchTab('settings'); });
 
@@ -3045,6 +3338,9 @@
     renderSettings();
     registerSW();
 
+    // #add= · ?add= 링크로 들어왔으면 장소를 담는다 (빈 상태 안내보다 먼저)
+    handleAddLink();
+
     if (!state.places.length) {
       setTimeout(function () { toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000); }, 700);
     }
@@ -3127,6 +3423,19 @@
           saveState: saveState,
           applyPayload: applyPayload,
           renderAll: renderAll
+        },
+        addLink: {
+          handle: handleAddLink,
+          importList: importPlaces,
+          parse: decodeAddList,
+          decodeText: b64urlText,
+          place: importablePlace,
+          raw: addParamRaw,
+          strip: stripAddParam,
+          toastText: importToast,
+          find: findSavedPlace,
+          runBoundaries: runImportBoundaries,
+          max: ADD_MAX
         },
         cloud: {
           connect: cloudConnect,
