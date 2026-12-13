@@ -1777,6 +1777,7 @@
   }
 
   /* 담은 곳들의 동네 경계를 차례로 찾아 칠한다 (Nominatim 1.1초 간격은 nomRequest가 지킨다) */
+  var lastImportToastAt = 0;
   function runImportBoundaries(list) {
     var i = 0, got = [];
     function step() {
@@ -1808,15 +1809,18 @@
       }, function () { return step(); });
     }
     return step().then(function (names) {
-      if (names.length) {
+      if (!names.length) return names;
+      // 저장 안내를 잠깐 보여 준 뒤에 경계 안내로 바꾼다
+      var wait = Math.max(0, 1600 - (Date.now() - lastImportToastAt));
+      return sleep(wait).then(function () {
         saveState();
         renderMap();
         renderSheet();
         toast(names.length === 1
           ? '‘' + names[0] + '’ 경계까지 칠했어요'
           : names.join(' · ') + ' 경계까지 칠했어요', 2000);
-      }
-      return names;
+        return names;
+      });
     });
   }
 
@@ -1864,6 +1868,7 @@
     }
 
     toast(importToast(added, dup), 3200);
+    lastImportToastAt = Date.now();
 
     if (added.length) {
       try { runImportBoundaries(added); } catch (e) {}
