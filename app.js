@@ -6,13 +6,14 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.0.0';
+  var APP_VERSION = '1.1.0';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
   var K_BIDX   = 'tm_bidx_v1';     // 경계 메타 인덱스
   var K_BINDEX = 'tm_bindex_v1';   // 좌표(3자리) → 경계 id 빠른 조회
   var K_BND    = 'tm_bnd_v1_';     // 경계 도형 하나씩 (id별 키)
+  var K_CLOUD  = 'tm_cloud_v1';    // 클라우드 연결 정보 (토큰·Gist id) — 기기 브라우저에만
 
   /* ── 상수 ────────────────────────────────────────────────── */
   var NOM = 'https://nominatim.openstreetmap.org';
@@ -205,6 +206,7 @@
   function saveState() {
     var ok = lsSet(K_STATE, state);
     if (!ok) toast('저장 공간이 부족해요. 백업 후 오래된 경계를 정리해 주세요.', 3200);
+    if (ok) { try { scheduleCloudSync(); } catch (e) {} }
     return ok;
   }
 
@@ -653,6 +655,7 @@
     bmeta[id] = meta;
     geomCache[id] = geom;
     lsSet(K_BIDX, bmeta);
+    try { scheduleCloudSync(); } catch (e) {}
     return id;
   }
 
@@ -1922,10 +1925,12 @@
 
     box.innerHTML =
       '<div class="screen-head"><div><h2>설정</h2>' +
-        '<p>내 기록은 이 기기 브라우저에만 저장돼요</p></div></div>' +
+        '<p>' + (cloudConnected() ? '☁️ GitHub에 자동 저장 중이에요' : '내 기록은 이 기기 브라우저에만 저장돼요') + '</p></div></div>' +
 
-      '<div class="card"><h3>데이터</h3>' +
-        '<button class="row-item" type="button" data-s="export">' +
+      cloudCardHtml() +
+
+      '<div class="card"><h3>백업 · 데이터</h3>' +
+        '<button class="row-item" type="button" data-s="export">' + +
           '<span><span class="r-label">백업 내보내기</span>' +
           '<span class="r-sub">장소·여행·경계를 JSON 파일로</span></span>' +
           '<span class="r-value">JSON</span></button>' +
@@ -1963,8 +1968,8 @@
           '<span class="r-value">' + APP_VERSION + '</span></div>' +
         '<p class="sub" style="margin-top:8px">' +
           '지도 · 검색: © OpenStreetMap contributors, Nominatim<br>' +
-          '타일: © CARTO, © OpenStreetMap<br>' +
-          '이 앱은 개인용이며, 입력한 장소는 기기 안(localStorage)에만 저장돼요.' +
+          '타일: © OpenStreetMap<br>' +
+          '클라우드 자동 저장을 켜면 장소·여행·경계가 내 GitHub 비공개 Gist에 함께 보관됩니다.' +
         '</p></div>' +
 
       '<div class="card" style="border-color:rgba(180,50,40,.18)">' +
@@ -1977,6 +1982,21 @@
 
     var file = $('#file-import');
     if (file) file.addEventListener('change', onImportFile);
+
+    var cform = $('#cloud-form');
+    if (cform) {
+      cform.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var inp = $('#cloud-token');
+        var btn = cform.querySelector('.cloud-connect');
+        if (btn) { btn.disabled = true; btn.textContent = '연결하는 중…'; }
+        cloudConnect(inp ? inp.value : '').then(function () {
+          var b2 = $('#cloud-form .cloud-connect');
+          if (b2) { b2.disabled = false; b2.textContent = '연결 및 동기화'; }
+        });
+      });
+    }
+    updateCloudChip();
   }
 
   function exportData() {
@@ -2111,7 +2131,554 @@
   }
 
   /* ============================================================
-     11. 공통 UI (토스트 · 확인창 · 탭)
+     11. 클라우드 자동 저장 (GitHub 비공개 Gist)
+     ------------------------------------------------------------
+     · 토큰은 기기 브라우저(localStorage)에만 보관, 저장소에는 절대 넣지 않음
+     · 장소·여행·경계가 바뀌면 1.5초 뒤 조용히 PATCH
+     · Safari 기록 삭제 뒤 토큰만 다시 넣으면 클라우드에서 자동 복원
+     ============================================================ */
+  var GIST_FILE   = 'travel-map-sync.json';
+  var GIST_DESC   = 'Travel Map Sync Data';
+  var GH_API      = 'https://api.github.com';
+  var CLOUD_DEBOUNCE  = 1500;         // 저장 디바운스(ms)
+  var CLOUD_MAX_CHARS = 900000;       // Gist 파일 1MB 한도 여유분
+
+  var cloud = { token: '', gistId: '', login: '', lastSync: 0, status: 'off' };
+  var cloudTimer = null;
+  var cloudRetry = null;
+  var cloudSeq = 0;                   // 변경 횟수 (저장 중 새 변경 감지)
+  var cloudBusy = null;               // 진행 중인 저장 Promise
+  var cloudPending = false;           // 아직 못 올린 변경이 있음
+  var cloudApplying = false;          // 클라우드 데이터를 적용하는 중 (되쏘기 방지)
+  var cloudError = '';
+  var cloudFetch = (typeof fetch === 'function') ? fetch.bind(null) : null;
+
+  var CLOUD_STATUS_TEXT = {
+    off: '클라우드 미연결',
+    syncing: '저장 중…',
+    saved: '저장됨',
+    pending: '저장 대기 중',
+    error: '동기화 실패'
+  };
+  var CLOUD_CHIP_TEXT = {
+    off: '', syncing: '☁️ 저장 중…', saved: '☁️ 저장됨',
+    pending: '☁️ 저장 대기', error: '⚠️ 동기화 실패'
+  };
+
+  function cloudConnected() { return !!cloud.token; }
+
+  function loadCloud() {
+    var c = lsGet(K_CLOUD, null);
+    if (c && typeof c === 'object') {
+      cloud.token = typeof c.token === 'string' ? c.token : '';
+      cloud.gistId = typeof c.gistId === 'string' ? c.gistId : '';
+      cloud.login = typeof c.login === 'string' ? c.login : '';
+      cloud.lastSync = +c.lastSync || 0;
+      cloudPending = !!c.pending;
+    }
+    cloud.status = cloudConnected() ? (cloudPending ? 'pending' : 'saved') : 'off';
+    updateCloudChip();
+  }
+
+  function saveCloud() {
+    if (!cloudConnected()) { lsDel(K_CLOUD); return; }
+    lsSet(K_CLOUD, {
+      token: cloud.token, gistId: cloud.gistId, login: cloud.login,
+      lastSync: cloud.lastSync, pending: !!cloudPending
+    });
+  }
+
+  function cloudFmtLast() {
+    if (!cloud.lastSync) return '아직 없음';
+    var diff = Math.round((Date.now() - cloud.lastSync) / 1000);
+    if (diff < 60) return '방금';
+    if (diff < 3600) return Math.floor(diff / 60) + '분 전';
+    if (diff < 86400) return Math.floor(diff / 3600) + '시간 전';
+    var d = new Date(cloud.lastSync);
+    return (d.getMonth() + 1) + '.' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function updateCloudChip() {
+    var chip = $('#cloud-chip');
+    if (!chip) return;
+    if (!cloudConnected()) {
+      chip.hidden = true;
+      chip.classList.add('hidden');
+      chip.textContent = '';
+      chip.removeAttribute('data-state');
+      return;
+    }
+    chip.hidden = false;
+    chip.classList.remove('hidden');
+    chip.textContent = CLOUD_CHIP_TEXT[cloud.status] || CLOUD_CHIP_TEXT.saved;
+    chip.setAttribute('data-state', cloud.status);
+    chip.setAttribute('aria-label', '클라우드 ' + (CLOUD_STATUS_TEXT[cloud.status] || ''));
+  }
+
+  function cloudSetStatus(st) {
+    cloud.status = st;
+    updateCloudChip();
+    var line = $('#cloud-status');
+    if (line) line.textContent = CLOUD_STATUS_TEXT[st] || '';
+    var last = $('#cloud-last');
+    if (last) last.textContent = cloudFmtLast();
+    var errBox = $('#cloud-error');
+    if (errBox) {
+      errBox.textContent = cloudError || '';
+      if (cloudError) errBox.removeAttribute('hidden'); else errBox.setAttribute('hidden', '');
+    }
+  }
+
+  function cloudErrText(err) {
+    var s = err && err.status;
+    if (s === 401) return '토큰이 올바르지 않거나 만료됐어요. 새 토큰을 만들어 다시 연결해 주세요.';
+    if (s === 403) return 'GitHub가 요청을 거절했어요(권한 또는 요청 한도). 잠시 뒤 다시 시도할게요.';
+    if (s === 404) return '클라우드 저장소를 찾지 못했어요. 다시 연결해 주세요.';
+    if (s === 422) return '저장할 데이터가 너무 커요. 경계를 일부 비우거나 백업 후 다시 시도해 주세요.';
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return '인터넷이 끊겨 있어요. 연결되면 자동으로 다시 저장할게요.';
+    }
+    return '동기화에 실패했어요. 잠시 뒤 자동으로 다시 시도할게요.';
+  }
+
+  /* ── GitHub API ─────────────────────────────────────────── */
+  function cloudApi(path, opt) {
+    opt = opt || {};
+    if (!cloudFetch) return Promise.reject(new Error('fetch를 쓸 수 없어요'));
+    var headers = {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': 'Bearer ' + cloud.token
+    };
+    if (opt.body) headers['Content-Type'] = 'application/json';
+    return cloudFetch(GH_API + path, {
+      method: opt.method || 'GET',
+      headers: headers,
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
+      cache: 'no-store'
+    }).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        if (txt) { try { data = JSON.parse(txt); } catch (e) { data = null; } }
+        if (!res.ok) {
+          var err = new Error((data && data.message) || ('HTTP ' + res.status));
+          err.status = res.status;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function cloudFindGist() {
+    return cloudApi('/gists?per_page=100').then(function (list) {
+      if (!Array.isArray(list)) return null;
+      var cands = list.filter(function (g) {
+        return g && g.public === false && g.files && g.files[GIST_FILE];
+      });
+      var exact = cands.filter(function (g) { return g.description === GIST_DESC; })[0];
+      return exact || cands[0] || null;
+    });
+  }
+
+  function parsePayloadText(txt) {
+    try { return JSON.parse(txt); } catch (e) { return null; }
+  }
+
+  function cloudLoadGist(id) {
+    return cloudApi('/gists/' + id).then(function (g) {
+      var f = g && g.files && g.files[GIST_FILE];
+      if (!f) return null;
+      if (f.truncated && f.raw_url) {
+        return cloudFetch(f.raw_url, {}).then(function (r) {
+          return r.ok ? r.text() : '';
+        }).then(parsePayloadText);
+      }
+      return parsePayloadText(f.content);
+    });
+  }
+
+  /* ── 저장 페이로드 ──────────────────────────────────────── */
+  function collectBoundaries(maxPts) {
+    var out = {};
+    Object.keys(bmeta).forEach(function (id) {
+      var g = readBoundaryGeom(id);
+      if (!g) return;
+      try { if (maxPts) g = shrinkGeom(g, maxPts); } catch (e) { return; }
+      out[id] = { meta: bmeta[id], geom: g };
+    });
+    return out;
+  }
+
+  function buildPayload(maxPts) {
+    return {
+      app: 'travel-map',
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      state: state,
+      boundaries: collectBoundaries(maxPts)
+    };
+  }
+
+  /* Gist 파일은 1MB까지 — 넘치면 경계 정점을 줄이고, 그래도 넘치면 경계는 빼고 저장 */
+  function fitPayload() {
+    var steps = [0, 900, 400, 120];
+    for (var i = 0; i < steps.length; i++) {
+      var text = JSON.stringify(buildPayload(steps[i]));
+      if (text.length <= CLOUD_MAX_CHARS) {
+        return { text: text, shrunk: i > 0, omitted: false };
+      }
+    }
+    var p = buildPayload(0);
+    p.boundaries = {};
+    p.boundariesOmitted = true;
+    return { text: JSON.stringify(p), shrunk: true, omitted: true };
+  }
+
+  function localEmpty() {
+    return !state.places.length && !state.trips.length && !Object.keys(bmeta).length;
+  }
+
+  function renderAll() {
+    try { renderFilters(); } catch (e) {}
+    try { renderSheet(); } catch (e) {}
+    try { renderMap({ fit: true }); } catch (e) {}
+    try { renderTrip(); } catch (e) {}
+    try { renderSettings(); } catch (e) {}
+    try { updateCloudChip(); } catch (e) {}
+  }
+
+  /* 클라우드 데이터를 이 기기에 적용 (Safari 기록 삭제 후 복원 경로) */
+  function applyPayload(payload) {
+    if (!payload || payload.app !== 'travel-map') return false;
+    var st = payload.state;
+    if (!st || !Array.isArray(st.places)) return false;
+    cloudApplying = true;
+    try {
+      state.places = st.places;
+      state.trips = Array.isArray(st.trips) ? st.trips : [];
+      state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, st.settings || {});
+
+      Object.keys(bmeta).forEach(function (id) { lsDel(K_BND + id); });
+      bmeta = {}; geomCache = {}; bindex = {};
+
+      var bnds = (payload.boundaries && typeof payload.boundaries === 'object') ? payload.boundaries : {};
+      Object.keys(bnds).forEach(function (id) {
+        var e = bnds[id];
+        if (!e || !isPolygonGeom(e.geom)) return;
+        var g;
+        try { g = shrinkGeom(e.geom, MAX_BND_PTS); } catch (err) { return; }
+        if (lsSet(K_BND + id, g)) {
+          bmeta[id] = e.meta || { id: id, name: '', level: '', cc: '', country: '', area: 0, ts: Date.now(), pts: geomStats(g).pts };
+          geomCache[id] = g;
+        }
+      });
+      lsSet(K_BIDX, bmeta);
+
+      normalizeState();
+      state.places.forEach(function (p) {
+        if (p.boundaryId && bmeta[p.boundaryId]) bindex[coordKey(p.lat, p.lon)] = p.boundaryId;
+      });
+      lsSet(K_BINDEX, bindex);
+
+      saveState();           // cloudApplying 이라 되쏘기 없음
+      renderAll();
+      return true;
+    } finally {
+      cloudApplying = false;
+    }
+  }
+
+  /* ── 올리기 ─────────────────────────────────────────────── */
+  function cloudPush() {
+    var fit = fitPayload();
+    var files = {};
+    files[GIST_FILE] = { content: fit.text };
+    if (cloud.gistId) {
+      return cloudApi('/gists/' + cloud.gistId, { method: 'PATCH', body: { files: files } });
+    }
+    return cloudApi('/gists', {
+      method: 'POST',
+      body: { description: GIST_DESC, public: false, files: files }
+    }).then(function (g) {
+      if (g && g.id) { cloud.gistId = g.id; saveCloud(); }
+      return g;
+    });
+  }
+
+  function cloudFlush(force) {
+    if (!cloudConnected()) return Promise.resolve(false);
+    if (cloudBusy) {
+      cloudPending = true;
+      saveCloud();
+      return cloudBusy;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      cloudPending = true; saveCloud(); cloudSetStatus('pending');
+      return Promise.resolve(false);
+    }
+    cloudSetStatus('syncing');
+    var seqAt = cloudSeq;
+    cloudBusy = cloudPush().then(function () {
+      cloudBusy = null;
+      cloud.lastSync = Date.now();
+      cloudError = '';
+      if (cloudSeq !== seqAt) {
+        // 올리는 사이에 또 바뀜 → 곧 이어서 저장
+        cloudPending = true;
+        saveCloud();
+        cloudSetStatus('syncing');
+        if (cloudTimer) clearTimeout(cloudTimer);
+        cloudTimer = setTimeout(function () { cloudTimer = null; cloudFlush(); }, 600);
+        return true;
+      }
+      cloudPending = false;
+      saveCloud();
+      cloudSetStatus('saved');
+      if (cloudRetry) { clearTimeout(cloudRetry); cloudRetry = null; }
+      return true;
+    }).catch(function (err) {
+      cloudBusy = null;
+      cloudError = cloudErrText(err);
+      if (err && err.status === 401) {
+        // 토큰이 만료·재발급됨 → 연결 해제하고 다시 입력받음
+        cloud.token = ''; cloud.gistId = ''; cloud.login = '';
+        cloudPending = false;
+        lsDel(K_CLOUD);
+        cloud.status = 'off';
+        updateCloudChip();
+        if (currentTab === 'settings') renderSettings();
+        toast('토큰이 만료돼 클라우드 연결을 해제했어요. 설정에서 다시 연결해 주세요.', 4200);
+        return false;
+      }
+      cloudPending = true;
+      if (err && err.status === 404 && cloud.gistId) {
+        cloud.gistId = '';      // 저장소가 사라졌으면 다음 저장 때 새로 만듦
+      }
+      saveCloud();
+      cloudSetStatus('error');
+      // 인터넷은 살아 있는데 실패한 경우 잠시 뒤 자동 재시도
+      if (cloudRetry) clearTimeout(cloudRetry);
+      cloudRetry = setTimeout(function () {
+        cloudRetry = null;
+        if (cloudConnected() && cloudPending) cloudFlush();
+      }, 45000);
+      return false;
+    });
+    return cloudBusy;
+  }
+
+  /* 데이터가 바뀔 때마다 호출 — 1.5초 디바운스 */
+  function scheduleCloudSync() {
+    if (cloudApplying || !cloudConnected()) return;
+    cloudSeq++;
+    cloudPending = true;
+    saveCloud();
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(function () {
+      cloudTimer = null;
+      cloudFlush();
+    }, CLOUD_DEBOUNCE);
+    cloudSetStatus('syncing');
+  }
+
+  function cloudSyncNow() {
+    if (!cloudConnected()) { toast('먼저 클라우드에 연결해 주세요'); return Promise.resolve(false); }
+    if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+    cloudPending = true;
+    saveCloud();
+    return cloudFlush(true).then(function (ok) {
+      if (ok) toast('클라우드에 저장했어요');
+      else toast(cloudError || '동기화하지 못했어요', 3400);
+      return ok;
+    });
+  }
+
+  /* ── 연결 ──────────────────────────────────────────────── */
+  function cloudConnect(token) {
+    token = String(token || '').trim();
+    if (!token) { toast('토큰을 붙여넣어 주세요'); return Promise.resolve(false); }
+    if (!/^(gh[pousr]_|github_pat_)/.test(token) || token.length < 20) {
+      toast('GitHub 토큰 형식이 아니에요. ghp_… 로 시작하는 값을 붙여넣어 주세요.', 3600);
+      return Promise.resolve(false);
+    }
+    cloud.token = token;
+    cloud.gistId = '';
+    cloud.login = '';
+    cloudError = '';
+    cloudSetStatus('syncing');
+
+    return cloudApi('/user').then(function (u) {
+      cloud.login = (u && u.login) || '';
+      saveCloud();
+      return cloudFindGist();
+    }).then(function (gist) {
+      if (!gist) {
+        // 처음 연결 — 이 기기 데이터로 비공개 Gist 새로 만들기
+        return cloudPush().then(function () {
+          cloud.lastSync = Date.now();
+          cloudPending = false;
+          saveCloud();
+          cloudSetStatus('saved');
+          toast('클라우드 저장소를 새로 만들었어요');
+          renderSettings();
+          return true;
+        });
+      }
+      cloud.gistId = gist.id;
+      saveCloud();
+      return cloudLoadGist(gist.id).then(function (payload) {
+        if (!payload || payload.app !== 'travel-map' || !payload.state || !Array.isArray(payload.state.places)) {
+          // 파일을 읽지 못하면 이 기기 데이터로 덮어쓰기
+          cloudPending = true; saveCloud();
+          return cloudFlush(true).then(function (ok) { renderSettings(); return ok; });
+        }
+        if (localEmpty()) {
+          var ok = applyPayload(payload);
+          cloud.lastSync = Date.now(); cloudPending = false; saveCloud();
+          cloudSetStatus('saved');
+          toast(ok ? '클라우드에서 기록을 되살렸어요' : '클라우드 데이터를 읽지 못했어요', 3200);
+          renderSettings();
+          return ok;
+        }
+        return cloudAskConflict(payload).then(function (choice) {
+          if (choice === 'cloud') {
+            var loaded = applyPayload(payload);
+            cloud.lastSync = Date.now(); cloudPending = false; saveCloud();
+            cloudSetStatus('saved');
+            toast(loaded ? '클라우드 기록을 불러왔어요' : '클라우드 데이터를 읽지 못했어요', 3200);
+            renderSettings();
+            return loaded;
+          }
+          if (choice === 'device') {
+            cloudPending = true; saveCloud();
+            return cloudFlush(true).then(function (ok2) {
+              renderSettings();
+              if (ok2) toast('이 기기 기록으로 클라우드를 덮어썼어요', 3200);
+              return ok2;
+            });
+          }
+          saveCloud();
+          cloudSetStatus('saved');
+          renderSettings();
+          toast('연결했어요. 기기 기록은 그대로 두었어요');
+          return true;
+        });
+      });
+    }).catch(function (err) {
+      var bad = err && (err.status === 401 || err.status === 403);
+      cloudError = cloudErrText(err);
+      if (bad) {
+        cloud.token = ''; cloud.gistId = ''; cloud.login = '';
+        cloud.status = 'off';
+      } else {
+        cloudPending = true;
+        cloud.status = 'error';
+      }
+      saveCloud();
+      updateCloudChip();
+      renderSettings();
+      toast(cloudError, 3800);
+      return false;
+    });
+  }
+
+  var cloudAskConflict = function (payload) {
+    return new Promise(function (resolve) {
+      var root = $('#modal-root');
+      if (!root) { resolve('cancel'); return; }
+      var cnt = (payload && payload.state && payload.state.places ? payload.state.places.length : 0);
+      var when = payload && payload.updatedAt ? String(payload.updatedAt).slice(0, 10) : '';
+      var id = 'cc-' + Date.now();
+      root.insertAdjacentHTML('beforeend',
+        '<div class="modal" id="' + id + '">' +
+          '<div class="modal-panel" style="max-height:auto">' +
+            '<div class="modal-body" style="padding-top:22px">' +
+              '<h3 style="font-size:16px;font-weight:750;margin-bottom:8px">클라우드에 저장된 기록이 있어요</h3>' +
+              '<p style="font-size:13px;color:var(--ink-2);line-height:1.65">' +
+                '클라우드: 장소 ' + cnt + '곳' + (when ? ' · ' + esc(when) + ' 저장' : '') + '<br>' +
+                '이 기기: 장소 ' + state.places.length + '곳<br><br>' +
+                '어느 쪽을 남길까요? 고른 쪽으로 나머지가 덮어써져요.' +
+              '</p>' +
+              '<div class="cloud-actions" style="margin-top:14px">' +
+                '<button class="btn-primary" type="button" data-cc="cloud" style="width:100%">클라우드에서 불러오기</button>' +
+                '<button class="btn-ghost" type="button" data-cc="device" style="width:100%">이 기기 기록으로 덮어쓰기</button>' +
+                '<button class="btn-quiet" type="button" data-cc="cancel" style="width:100%">나중에</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>');
+      var modal = document.getElementById(id);
+      if (!modal) { resolve('cancel'); return; }
+      modal.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-cc]');
+        if (!b) {
+          if (ev.target === modal) { modal.remove(); resolve('cancel'); }
+          return;
+        }
+        var v = b.getAttribute('data-cc');
+        modal.remove();
+        resolve(v);
+      });
+    });
+  };
+
+  function cloudDisconnect() {
+    confirmDialog('클라우드 연결을 해제할까요?',
+      '이 기기의 자동 저장만 멈춥니다. GitHub에 저장된 기록과 토큰은 지워지지 않아요.<br>' +
+      '토큰을 없애려면 GitHub 설정에서 해당 토큰을 Delete 해 주세요.',
+      '연결 해제', function () {
+        if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+        if (cloudRetry) { clearTimeout(cloudRetry); cloudRetry = null; }
+        cloud = { token: '', gistId: '', login: '', lastSync: 0, status: 'off' };
+        cloudPending = false;
+        cloudError = '';
+        lsDel(K_CLOUD);
+        updateCloudChip();
+        renderSettings();
+        toast('클라우드 연결을 해제했어요. 기록은 이 기기에 그대로 있어요.');
+      }, false);
+  }
+
+  function cloudCardHtml() {
+    var head = '<div class="card" id="cloud-card"><h3>☁️ 클라우드 자동 저장 <span class="cloud-tag">GitHub Gist</span></h3>';
+
+    if (!cloudConnected()) {
+      return head +
+        '<p class="sub">Safari 기록을 지워도 장소·여행·경계가 사라지지 않도록 내 GitHub 비공개 Gist에 자동으로 저장해요. ' +
+        '토큰은 이 기기 브라우저에만 보관되고, 저장소에는 장소 데이터만 올라갑니다.</p>' +
+        '<a class="row-item cloud-link" href="https://github.com/settings/tokens/new?scopes=gist&description=TravelMap" target="_blank" rel="noopener">' +
+          '<span><span class="r-label">1. GitHub 토큰 만들기</span>' +
+          '<span class="r-sub">gist 권한이 미리 선택돼 있어요 · Generate token만 누르면 끝</span></span>' +
+          '<span class="r-value">열기 ↗</span></a>' +
+        '<form id="cloud-form" autocomplete="on" novalidate>' +
+          '<input type="text" name="username" id="cloud-user" autocomplete="username" value="travel-map-gist" readonly hidden>' +
+          '<label class="cloud-label" for="cloud-token">2. 토큰 붙여넣기</label>' +
+          '<input class="input cloud-token" type="password" id="cloud-token" name="password" autocomplete="current-password" ' +
+            'placeholder="ghp_…" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">' +
+          '<button class="btn-primary cloud-connect" type="submit">연결 및 동기화</button>' +
+        '</form>' +
+        '<p class="sub cloud-note">연결하면 iCloud 키체인이 ‘암호 저장’을 물어봐요. 저장해 두면 Safari 기록을 지운 뒤에도 자동으로 채워집니다.</p>' +
+        '<p class="cloud-error" id="cloud-error"' + (cloudError ? '' : ' hidden') + '>' + esc(cloudError) + '</p>' +
+        '</div>';
+    }
+
+    return head +
+      '<div class="row-item"><span><span class="r-label">연결 상태</span>' +
+        '<span class="r-sub" id="cloud-status">' + esc(CLOUD_STATUS_TEXT[cloud.status] || '') + '</span></span>' +
+        '<span class="r-value">' + (cloud.login ? 'GitHub @' + esc(cloud.login) : 'GitHub') + '</span></div>' +
+      '<div class="row-item"><span class="r-label">마지막 동기화</span>' +
+        '<span class="r-value" id="cloud-last">' + esc(cloudFmtLast()) + '</span></div>' +
+      '<div class="cloud-actions">' +
+        '<button class="btn-primary" type="button" data-s="cloud-sync">지금 동기화</button>' +
+        '<button class="btn-ghost" type="button" data-s="cloud-off">연결 해제</button>' +
+      '</div>' +
+      '<p class="sub cloud-note">장소·여행·경계가 바뀌면 1~2초 뒤 자동으로 저장돼요. 인터넷이 끊기면 연결되는 대로 다시 저장합니다.</p>' +
+      '<p class="cloud-error" id="cloud-error"' + (cloudError ? '' : ' hidden') + '>' + esc(cloudError) + '</p>' +
+      '</div>';
+  }
+
+  /* ============================================================
+     12. 공통 UI (토스트 · 확인창 · 탭)
      ============================================================ */
   var toastTimer = null;
   function toast(msg, ms) {
@@ -2187,7 +2754,7 @@
   }
 
   /* ============================================================
-     12. 초기화
+     13. 초기화
      ============================================================ */
   function bindGlobal() {
     $$('.tab').forEach(function (btn) {
@@ -2196,6 +2763,9 @@
 
     var layersBtn = $('#btn-layers');
     if (layersBtn) layersBtn.addEventListener('click', toggleLayers);
+
+    var chip = $('#cloud-chip');
+    if (chip) chip.addEventListener('click', function () { switchTab('settings'); });
 
     var fab = $('#fab-add');
     if (fab) fab.addEventListener('click', function () { openEditor(null); });
@@ -2265,6 +2835,8 @@
         else if (act === 'toggle-bnd') toggleLayers();
         else if (act === 'clear-bnd') clearBoundaries();
         else if (act === 'reset') resetAll();
+        else if (act === 'cloud-sync') cloudSyncNow();
+        else if (act === 'cloud-off') cloudDisconnect();
       });
     }
 
@@ -2276,6 +2848,11 @@
     });
     window.addEventListener('pageshow', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 120);
+    });
+    window.addEventListener('online', function () {
+      if (cloudConnected() && cloudPending) {
+        setTimeout(function () { cloudFlush(); }, 800);
+      }
     });
   }
 
@@ -2289,6 +2866,7 @@
 
   function init() {
     loadState();
+    loadCloud();
 
     if (typeof L === 'undefined') {
       var m = $('#map');
@@ -2316,6 +2894,11 @@
 
     if (!state.places.length) {
       setTimeout(function () { toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000); }, 700);
+    }
+
+    // 클라우드 연결 상태에서 미처 못 올린 변경이 있으면 잠시 뒤 재시도
+    if (cloudConnected() && cloudPending) {
+      setTimeout(function () { cloudFlush(); }, 2500);
     }
   }
 
@@ -2382,7 +2965,45 @@
           exportData: exportData,
           clearBoundaries: clearBoundaries,
           resetAll: resetAll,
-          storageBytes: storageBytes
+          storageBytes: storageBytes,
+          saveState: saveState,
+          applyPayload: applyPayload,
+          renderAll: renderAll
+        },
+        cloud: {
+          connect: cloudConnect,
+          flush: cloudFlush,
+          syncNow: cloudSyncNow,
+          schedule: scheduleCloudSync,
+          buildPayload: buildPayload,
+          fitPayload: fitPayload,
+          applyPayload: applyPayload,
+          findGist: cloudFindGist,
+          loadGist: cloudLoadGist,
+          push: cloudPush,
+          cardHtml: cloudCardHtml,
+          disconnect: cloudDisconnect,
+          info: function () {
+            return {
+              token: cloud.token, gistId: cloud.gistId, login: cloud.login,
+              lastSync: cloud.lastSync, status: cloud.status,
+              error: cloudError, pending: cloudPending, applying: cloudApplying
+            };
+          },
+          localEmpty: localEmpty,
+          errText: cloudErrText,
+          reload: loadCloud,
+          setFetch: function (fn) { cloudFetch = fn; },
+          setAsk: function (fn) { cloudAskConflict = fn; },
+          reset: function () {
+            if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+            if (cloudRetry) { clearTimeout(cloudRetry); cloudRetry = null; }
+            cloud = { token: '', gistId: '', login: '', lastSync: 0, status: 'off' };
+            cloudPending = false; cloudError = ''; cloudApplying = false; cloudBusy = null; cloudSeq = 0;
+            lsDel(K_CLOUD);
+            updateCloudChip();
+          },
+          constants: { GIST_FILE: GIST_FILE, GIST_DESC: GIST_DESC, DEBOUNCE: CLOUD_DEBOUNCE, MAX: CLOUD_MAX_CHARS }
         }
       }
     };

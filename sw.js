@@ -2,7 +2,7 @@
    - 같은 출처의 파일은 네트워크 우선(업데이트 반영), 실패 시 캐시
    - 지도 타일 · Nominatim은 캐시하지 않음
 */
-var CACHE = 'travel-map-v1';
+var CACHE = 'travel-map-v2';
 var ASSETS = [
   './',
   './index.html',
