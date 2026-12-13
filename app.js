@@ -1930,7 +1930,7 @@
       cloudCardHtml() +
 
       '<div class="card"><h3>백업 · 데이터</h3>' +
-        '<button class="row-item" type="button" data-s="export">' + +
+        '<button class="row-item" type="button" data-s="export">' +
           '<span><span class="r-label">백업 내보내기</span>' +
           '<span class="r-sub">장소·여행·경계를 JSON 파일로</span></span>' +
           '<span class="r-value">JSON</span></button>' +
