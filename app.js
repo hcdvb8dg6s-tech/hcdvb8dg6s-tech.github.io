@@ -1779,7 +1779,7 @@
   /* 담은 곳들의 동네 경계를 차례로 찾아 칠한다 (Nominatim 1.1초 간격은 nomRequest가 지킨다) */
   var lastImportToastAt = 0;
   function runImportBoundaries(list) {
-    var i = 0, got = [];
+    var i = 0, got = [], fetched = 0;
     function step() {
       if (i >= list.length) return Promise.resolve(got);
       var p = list[i++];
@@ -1796,6 +1796,7 @@
         if (res && res.chosen) {
           var id = saveBoundary(res.chosen);
           if (id) {
+            fetched++;
             p.boundaryId = id;
             p.bndName = res.chosen.name || '';
             p.bndLevel = res.chosen.level || '';
@@ -1810,12 +1811,13 @@
     }
     return step().then(function (names) {
       if (!names.length) return names;
-      // 저장 안내를 잠깐 보여 준 뒤에 경계 안내로 바꾼다
+      saveState();
+      renderMap();
+      renderSheet();
+      // 방금 받아 온 경계가 있을 때만 따로 알린다 (이미 저장된 동네면 저장 안내만 남긴다)
+      if (!fetched) return names;
       var wait = Math.max(0, 1600 - (Date.now() - lastImportToastAt));
       return sleep(wait).then(function () {
-        saveState();
-        renderMap();
-        renderSheet();
         toast(names.length === 1
           ? '‘' + names[0] + '’ 경계까지 칠했어요'
           : names.join(' · ') + ' 경계까지 칠했어요', 2000);
