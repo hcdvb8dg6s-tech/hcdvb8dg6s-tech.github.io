@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.0';
+  var APP_VERSION = '1.1.1';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -2219,7 +2219,15 @@
     cloud.status = st;
     updateCloudChip();
     var line = $('#cloud-status');
-    if (line) line.textContent = CLOUD_STATUS_TEXT[st] || '';
+    if (line) {
+      var dot = line.querySelector('.cloud-dot');
+      if (dot) {
+        dot.setAttribute('data-state', st);
+        line.lastChild.textContent = CLOUD_STATUS_TEXT[st] || '';
+      } else {
+        line.textContent = CLOUD_STATUS_TEXT[st] || '';
+      }
+    }
     var last = $('#cloud-last');
     if (last) last.textContent = cloudFmtLast();
     var errBox = $('#cloud-error');
@@ -2644,6 +2652,8 @@
 
     if (!cloudConnected()) {
       return head +
+        '<p class="cloud-state" id="cloud-status"><span class="cloud-dot" data-state="' + esc(cloud.status) + '"></span>' +
+          esc(CLOUD_STATUS_TEXT[cloud.status] || CLOUD_STATUS_TEXT.off) + '</p>' +
         '<p class="sub">Safari 기록을 지워도 장소·여행·경계가 사라지지 않도록 내 GitHub 비공개 Gist에 자동으로 저장해요. ' +
         '토큰은 이 기기 브라우저에만 보관되고, 저장소에는 장소 데이터만 올라갑니다.</p>' +
         '<a class="row-item cloud-link" href="https://github.com/settings/tokens/new?scopes=gist&description=TravelMap" target="_blank" rel="noopener">' +
