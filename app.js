@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.1';
+  var APP_VERSION = '1.1.2';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -115,6 +115,76 @@
     return (prefix || 'p') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
 
+  /* ── 참고 링크 (릴스 · 쇼츠 · X 게시물 등) ──────────────────
+     · http:// · https:// 만 저장한다 (javascript: · data: 같은 스킴은 거부)
+     · 스킴 없이 붙여 넣으면 https:// 를 앞에 붙인다
+     반환: 정리된 주소 / ''(링크 없음) / null(쓸 수 없는 주소) */
+  var LINK_MAX = 2000;
+  var LINK_PLATFORMS = [
+    { key: 'instagram', label: '인스타그램', icon: '📷', hosts: ['instagram.com', 'instagr.am', 'ig.me'] },
+    { key: 'youtube',   label: '유튜브',     icon: '▶️', hosts: ['youtube.com', 'youtu.be', 'youtube-nocookie.com'] },
+    { key: 'x',         label: 'X(트위터)',  icon: '💬', hosts: ['x.com', 'twitter.com'] },
+    { key: 'tiktok',    label: '틱톡',       icon: '🎵', hosts: ['tiktok.com'] },
+    { key: 'facebook',  label: '페이스북',   icon: '📘', hosts: ['facebook.com', 'fb.watch'] },
+    { key: 'threads',   label: '스레드',     icon: '🧵', hosts: ['threads.net'] },
+    { key: 'naver',     label: '네이버',     icon: '🟢', hosts: ['naver.com', 'naver.me'] },
+    { key: 'kakao',     label: '카카오',     icon: '🟡', hosts: ['kakao.com', 'kko.to'] },
+    { key: 'googlemap', label: '구글 지도',  icon: '🗺️', hosts: ['maps.app.goo.gl', 'goo.gl', 'maps.google.com'] },
+    { key: 'pinterest', label: '핀터레스트', icon: '📌', hosts: ['pinterest.com', 'pin.it'] },
+    { key: 'blog',      label: '블로그',     icon: '📝', hosts: ['tistory.com', 'brunch.co.kr', 'blog.me'] }
+  ];
+
+  function normalizeLink(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    s = s.split(/\s+/)[0];          // 공유할 때 설명 문구가 같이 붙는 경우 첫 주소만
+    if (s.length > LINK_MAX) return null;
+    if (!/^[a-z][a-z0-9+.\-]*:/i.test(s)) {
+      s = (s.indexOf('//') === 0 ? 'https:' : 'https://') + s;
+    }
+    var u;
+    try { u = new URL(s); } catch (e) { return null; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;      // 자격증명이 붙은 주소는 받지 않음
+    if (!u.hostname || u.hostname.indexOf('.') < 0) return null;
+    return u.href;
+  }
+
+  /* 저장된 값이 화면에 써도 되는 http(s) 주소인지 — 아니면 '' */
+  function safeLink(v) {
+    var n = normalizeLink(v);
+    return n || '';
+  }
+
+  function linkInfo(url) {
+    var host = '';
+    try { host = new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch (e) { host = ''; }
+    for (var i = 0; i < LINK_PLATFORMS.length; i++) {
+      var p = LINK_PLATFORMS[i];
+      for (var j = 0; j < p.hosts.length; j++) {
+        var h = p.hosts[j];
+        if (host === h || host.slice(-(h.length + 1)) === '.' + h) {
+          return { key: p.key, label: p.label, icon: p.icon, host: host };
+        }
+      }
+    }
+    return { key: 'link', label: '참고 링크', icon: '🔗', host: host };
+  }
+
+  /* 주소에서 읽기 좋은 부분만 (host + path, www·쿼리 제외) */
+  function linkHostPath(url) {
+    try {
+      var u = new URL(url);
+      var h = u.hostname.toLowerCase().replace(/^www\./, '');
+      var p = u.pathname === '/' ? '' : u.pathname;
+      return h + p;
+    } catch (e) { return String(url || ''); }
+  }
+
+  function linkOpenLabel(info) {
+    return info.key === 'link' ? '참고 링크 열기' : info.label + '에서 보기';
+  }
+
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
   function isoOf(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
   function parseISO(s) {
@@ -196,6 +266,10 @@
       if (!TYPES[p.type]) p.type = 'other';
       p.lat = +p.lat; p.lon = +p.lon;
       if (!isFinite(p.lat) || !isFinite(p.lon)) { p.lat = HOME[0]; p.lon = HOME[1]; }
+      if (p.link != null) {
+        var lk = safeLink(p.link);
+        if (lk) p.link = lk; else delete p.link;   // 빈 값·쓸 수 없는 주소는 버림
+      }
     });
     state.trips.forEach(function (t) {
       if (!t.id) t.id = uid('t');
@@ -873,11 +947,16 @@
     else if (p.bndName) meta.push(p.bndName);
     if (p.date) meta.push(fmtDay(p.date));
     var st = p.rating ? '<span class="pr-stars">' + stars(p.rating) + '</span>' : '';
+    var lkMark = safeLink(p.link)
+      ? '<span class="pr-link" title="참고 링크 있음" aria-label="참고 링크 있음">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 13.4a4.5 4.5 0 0 0 6.4 0l1.9-1.9a4.5 4.5 0 0 0-6.4-6.4l-1.1 1.1"/>' +
+          '<path d="M13.4 10.6a4.5 4.5 0 0 0-6.4 0l-1.9 1.9a4.5 4.5 0 0 0 6.4 6.4l1.1-1.1"/></svg></span>'
+      : '';
     return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
       '<div class="pr-emoji">' + t.emoji + '</div>' +
       '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
       '<div class="pr-meta">' + esc(meta.join(' · ')) + '</div></div>' +
-      '<div class="pr-side">' + st +
+      '<div class="pr-side">' + lkMark + st +
       '<span class="pr-badge">' + (isWish ? '가고 싶은' : '다녀온') + '</span></div>' +
       '</li>';
   }
@@ -968,7 +1047,7 @@
     return {
       id: null, name: '', lat: null, lon: null,
       type: 'restaurant', category: 'wish',
-      date: '', rating: 0, memo: '',
+      date: '', rating: 0, memo: '', link: '',
       boundaryId: null, bndName: '', bndLevel: '',
       addr: '', country: '', cc: '', city: '', candidates: null, addrObj: null
     };
@@ -980,6 +1059,7 @@
         id: place.id, name: place.name || '', lat: place.lat, lon: place.lon,
         type: place.type || 'restaurant', category: place.category || 'visited',
         date: place.date || '', rating: place.rating || 0, memo: place.memo || '',
+        link: place.link || '',
         boundaryId: place.boundaryId || null,
         bndName: place.bndName || '', bndLevel: place.bndLevel || '',
         addr: place.addr || '', country: place.country || '',
@@ -1035,6 +1115,21 @@
   function refreshBnd() {
     var el = $('#e-bnd');
     if (el) el.innerHTML = bndLineHtml();
+  }
+
+  /* 에디터의 링크 입력 아래 안내 — 입력하는 대로 미리 보기 */
+  function linkHintHtml(raw) {
+    var v = String(raw == null ? '' : raw).trim();
+    if (!v) {
+      return '<span class="lk-hint">붙여 넣어 두면 상세 화면에서 바로 열 수 있어요.</span>';
+    }
+    var n = normalizeLink(v);
+    if (!n) {
+      return '<span class="lk-hint is-bad">http:// · https:// 주소만 저장할 수 있어요.</span>';
+    }
+    var info = linkInfo(n);
+    return '<span class="lk-hint is-ok">' + info.icon + ' ' + esc(linkOpenLabel(info)) +
+      ' · ' + esc(linkHostPath(n)) + '</span>';
   }
 
   function starsEditorHtml() {
@@ -1108,6 +1203,13 @@
               '<textarea class="textarea" id="e-memo" rows="3" ' +
                 'placeholder="기억하고 싶은 것 (웨이팅, 메뉴, 분위기…)">' + esc(draft.memo) + '</textarea>' +
             '</div>' +
+            '<div class="field" style="margin-bottom:4px">' +
+              '<label for="e-link">참고 링크 <span class="field-opt">(릴스 · 쇼츠 · X 등)</span></label>' +
+              '<input class="input" id="e-link" type="url" inputmode="url" ' +
+                'autocomplete="url" autocapitalize="off" autocorrect="off" spellcheck="false" ' +
+                'placeholder="https://..." value="' + esc(draft.link || '') + '">' +
+              '<div class="lk-hint-row" id="e-link-hint">' + linkHintHtml(draft.link) + '</div>' +
+            '</div>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -1179,6 +1281,20 @@
     if (q) {
       q.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+      });
+    }
+
+    var lk = $('#e-link');
+    if (lk) {
+      var refreshLink = function () {
+        var box = $('#e-link-hint');
+        if (box) box.innerHTML = linkHintHtml(lk.value);
+      };
+      lk.addEventListener('input', refreshLink);
+      lk.addEventListener('change', function () {
+        var n = normalizeLink(lk.value);        // 붙여 넣은 주소를 저장 형태로 정리
+        if (n) lk.value = n;
+        refreshLink();
       });
     }
   }
@@ -1418,29 +1534,42 @@
 
   /* ── 저장 ───────────────────────────────────────────────── */
   var PLACE_FIELDS = ['name', 'lat', 'lon', 'type', 'category', 'date', 'rating', 'memo',
-    'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city'];
+    'link', 'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city'];
 
   function savePlace() {
     if (!draft) return;
     var nameEl = $('#e-name');
     var dateEl = $('#e-date');
     var memoEl = $('#e-memo');
+    var linkEl = $('#e-link');
     if (nameEl) draft.name = nameEl.value.trim();
     if (dateEl) draft.date = dateEl.value;
     if (memoEl) draft.memo = memoEl.value.trim();
+    if (linkEl) draft.link = linkEl.value;
 
     if (!draft.name) { toast('장소 이름을 적어 주세요'); if (nameEl) nameEl.focus(); return; }
     if (draft.lat == null || draft.lon == null) { toast('위치를 먼저 골라 주세요'); return; }
 
+    var link = normalizeLink(draft.link);
+    if (link === null) {
+      toast('참고 링크는 http:// · https:// 주소만 넣을 수 있어요', 2600);
+      if (linkEl) linkEl.focus();
+      return;
+    }
+    draft.link = link;
+
     var now = Date.now();
     var payload = {};
     PLACE_FIELDS.forEach(function (k) { payload[k] = draft[k]; });
+    if (!payload.link) delete payload.link;     // 링크 없음은 필드 자체를 두지 않음
     payload.updatedAt = now;
 
     if (draft.id) {
       var i = state.places.findIndex(function (p) { return p.id === draft.id; });
       if (i >= 0) {
-        state.places[i] = Object.assign({}, state.places[i], payload);
+        var merged = Object.assign({}, state.places[i], payload);
+        if (!payload.link) delete merged.link;
+        state.places[i] = merged;
         if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
       }
     } else {
@@ -1487,6 +1616,19 @@
     if (p.rating) rows.push(['별점', '<span style="color:var(--gold);letter-spacing:1px">' + stars(p.rating) + '</span>']);
     if (p.memo) rows.push(['메모', esc(p.memo)]);
 
+    var href = safeLink(p.link);
+    var lk = href ? linkInfo(href) : null;
+    var linkHtml = lk
+      ? '<a class="place-link" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' +
+          '<span class="pl-ico" aria-hidden="true">' + lk.icon + '</span>' +
+          '<span class="pl-main">' +
+            '<span class="pl-label">' + esc(linkOpenLabel(lk)) + '</span>' +
+            '<span class="pl-host">' + esc(linkHostPath(href)) + '</span>' +
+          '</span>' +
+          '<span class="pl-go" aria-hidden="true">↗</span>' +
+        '</a>'
+      : '';
+
     var root = $('#modal-root');
     if (!root) return;
     root.innerHTML =
@@ -1506,6 +1648,7 @@
                 '<span class="v">' + r[1] + '</span></div>';
             }).join('') +
           '</div>' +
+          linkHtml +
           (!p.boundaryId || !b
             ? '<button class="link-btn" type="button" data-p="rebnd">이 장소의 경계 다시 찾기 →</button>'
             : '') +
@@ -2935,6 +3078,11 @@
         pickBest: pickBest,
         resolveBoundary: resolveBoundary,
         normalizeResult: normalizeResult,
+        normalizeLink: normalizeLink,
+        safeLink: safeLink,
+        linkInfo: linkInfo,
+        linkHostPath: linkHostPath,
+        linkHintHtml: linkHintHtml,
         setHttp: function (fn) { httpFetch = fn; },
         setDelay: function (ms) { NOM_DELAY = ms; },
         ui: {

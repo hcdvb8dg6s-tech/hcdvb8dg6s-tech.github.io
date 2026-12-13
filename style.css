@@ -1163,6 +1163,68 @@ body.picking #fab-add{ display: none; }
 }
 .detail-actions .btn-primary{ flex: 1 1 auto; }
 
+/* ── 참고 링크 (릴스 · 쇼츠 · X 등) ──────────────────────── */
+.pr-link{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px; height: 18px;
+  border-radius: 6px;
+  color: var(--visited-2);
+  background: var(--visited-bg);
+}
+.pr-link svg{ width: 12px; height: 12px; stroke-width: 2; }
+.place-row.is-wish .pr-link{ color: var(--wish-2); background: var(--wish-bg); }
+
+.field-opt{ font-weight: 600; color: var(--ink-3); }
+.lk-hint-row{ margin-top: 6px; }
+.lk-hint{ font-size: 11.5px; color: var(--ink-3); line-height: 1.45; }
+.lk-hint.is-ok{ color: var(--wish-2); }
+.lk-hint.is-bad{ color: var(--visited-2); font-weight: 600; }
+
+.place-link{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 13px 0 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-s);
+  background: var(--card);
+  color: var(--ink);
+  text-decoration: none;
+}
+.place-link:active{ background: var(--paper); transform: scale(.99); }
+.pl-ico{
+  flex: 0 0 auto;
+  width: 30px; height: 30px;
+  border-radius: 9px;
+  display: grid; place-items: center;
+  font-size: 15px;
+  background: var(--visited-bg);
+}
+.pl-main{
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.pl-label{
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  color: var(--visited-2);
+}
+.pl-host{
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-go{ flex: 0 0 auto; font-size: 13px; color: var(--ink-3); }
+
 /* candidate picker */
 .cand-list{ display: flex; flex-direction: column; gap: 7px; }
 .cand{
