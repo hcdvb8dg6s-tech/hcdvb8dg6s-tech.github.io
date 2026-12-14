@@ -95,6 +95,7 @@
   var searchList = [];
   var searchSeq = 0;
   var autoName = '';               // 검색 결과로 자동으로 채운 이름 (사용자가 친 이름과 구분)
+  var searchParsed = null;         // 마지막 검색어를 한국 주소로 읽은 결과 (아니면 null)
   var resolveSeq = 0;
   var bndLoading = false;
   var bndError = false;
@@ -669,6 +670,27 @@
   function numKey(v) { return String(v == null ? '' : v).replace(/[^0-9-]/g, ''); }
   function escRe(s) { return String(s == null ? '' : s).replace(/[.\\+*?^$()\[\]{}|]/g, '\\$&'); }
 
+  /* 주소로 찾은 결과 줄: 첫 줄은 주소, 둘째 줄은 상호명·동네 */
+  function addressLine(r, p) {
+    var a = (r && r.addr) || {};
+    var road = a.road || (p && p.name) || '';
+    var num = a.house_number || '';
+    if (road && num) return road + ' ' + num;
+    if (road) return road;
+    var first = String((r && r.display) || '').split(',')[0].trim();
+    return first || String((r && r.name) || '');
+  }
+
+  function addressSub(r, p, main) {
+    var a = (r && r.addr) || {};
+    var bits = [];
+    var ty = String((r && r.addresstype) || (r && r.type) || '').toLowerCase();
+    if (r && r.name && r.name !== main && !ADDRESSY_TYPES[ty] && !/^[0-9-]+$/.test(r.name)) bits.push(r.name);
+    var area = [a.suburb || (p && p.dong), a.city, a.country].filter(Boolean).join(', ');
+    if (area) bits.push(area);
+    return bits.join(' · ') || (r && r.display) || '';
+  }
+
   /* 결과가 이 주소에 얼마나 맞는지 — 3 건물번호 일치 · 2 같은 번지대 · 1 도로/동만 일치 */
   function houseScore(r, p) {
     if (!r || !p) return 0;
@@ -767,7 +789,7 @@
   }
 
   function photonSearch(q) {
-    var url = PHOTON + '/api/?' + queryString({ q: q, limit: 6 });
+    var url = PHOTON + '/api/?' + queryString({ q: q, limit: 6, lang: 'default' });
     function run() {
       var wait = NOM_DELAY - (Date.now() - nomLast);
       return sleep(wait > 0 ? wait : 0).then(function () {
@@ -1390,6 +1412,7 @@
     resolveSeq++; searchSeq++;
     searchList = [];
     autoName = '';
+    searchParsed = null;
     bndLoading = false; bndError = false;
     renderEditor();
   }
@@ -1400,6 +1423,7 @@
     if (root) root.innerHTML = '';
     draft = null;
     searchList = [];
+    searchParsed = null;
     bndLoading = false; bndError = false;
     if (pickMode) cancelPick();
   }
@@ -1623,6 +1647,8 @@
     if (q.length < 2) { toast('두 글자 이상 입력해 주세요'); return; }
     var box = $('#e-results');
     var seq = ++searchSeq;
+    var pp = parseKoreanAddress(q);
+    searchParsed = pp;
     if (box) {
       box.innerHTML = '<div class="results-note"><span class="spinner" ' +
         'style="display:inline-block;vertical-align:-2px;margin-right:6px"></span>찾는 중…</div>';
@@ -1631,20 +1657,25 @@
       if (seq !== searchSeq || !box) return;
       searchList = list;
       if (!list.length) {
-        var pp = parseKoreanAddress(q);
+        var pj = pp;
         box.innerHTML = '<div class="results-note">검색 결과가 없어요. 도로명·지번 주소를 입력하거나 ' +
           '‘지도에서 직접 위치 지정’으로 찍을 수 있어요.' +
-          (pp && pp.kind === 'jibun'
+          (pj && pj.kind === 'jibun'
             ? '<br>지번 주소는 지도에 없는 경우가 많아요. 도로명 주소로 찾아보세요.'
             : '') +
           '</div>';
         return;
       }
       box.innerHTML = list.map(function (r, i) {
+        var main = r.name, sub = r.display;
+        if (pp) {                        // 주소로 찾았으면 주소를 앞세운다
+          main = addressLine(r, pp);
+          sub = addressSub(r, pp, main);
+        }
         return '<button class="result" type="button" data-res="' + i + '">' +
           '<span class="result-pin">' + (r.geom ? '🗺️' : '📍') + '</span>' +
-          '<span class="result-main"><span class="result-name">' + esc(r.name) + '</span>' +
-          '<span class="result-sub">' + esc(r.display) + '</span></span></button>';
+          '<span class="result-main"><span class="result-name">' + esc(main) + '</span>' +
+          '<span class="result-sub">' + esc(sub) + '</span></span></button>';
       }).join('') + (list[0] && list[0].approx
         ? '<div class="results-note">건물번호까지는 찾지 못해 도로·동네 위치로 잡았어요. 핀이 맞는지 한 번 봐 주세요.</div>'
         : '');
@@ -1675,17 +1706,17 @@
   }
 
   /* 이름 칸 처리 — 사용자가 적어 둔 이름은 덮어쓰지 않는다.
-     · 비어 있으면 결과 이름을 채운다
+     · 비어 있고 채울 만한 결과면 결과 이름을 채운다
      · 앞선 검색 결과로 자동으로 채운 이름 그대로면 새 결과 이름으로 바꾼다
      · 직접 적거나 고친 이름은 그대로 둔다 */
-  function preserveName(nameEl, r) {
+  function preserveName(nameEl, r, allowFill) {
     var auto = resultNameFor(r);
     var typed = String(nameEl.value || '').trim();
     if (!typed) {
-      if (auto) { nameEl.value = auto; draft.name = auto; autoName = auto; }
+      if (auto && allowFill) { nameEl.value = auto; draft.name = auto; autoName = auto; }
       return;
     }
-    if (auto && typed === autoName && typed !== auto) {
+    if (auto && allowFill && typed === autoName && typed !== auto) {
       nameEl.value = auto; draft.name = auto; autoName = auto;
       return;
     }
@@ -1703,7 +1734,10 @@
     draft.city = r.city || '';
     var nameEl = $('#e-name');
     if (nameEl) {
-      preserveName(nameEl, r);
+      // 주소로 찾은 결과는 건물번호까지 정확히 맞을 때만 이름을 채운다
+      // (같은 동네 다른 가게·도로 이름을 가게 이름으로 넣지 않도록)
+      var allowFill = !searchParsed || (r.score || 0) >= 3;
+      preserveName(nameEl, r, allowFill);
       if (!nameEl.value.trim()) toast('주소 위치를 잡았어요 · 이름 칸에 가게 이름을 적어 주세요', 2600);
     }
     var box = $('#e-results');
