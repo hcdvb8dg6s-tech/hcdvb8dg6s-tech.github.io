@@ -3963,13 +3963,20 @@
     }
     var caret = '<span class="st-caret' + (open ? ' open' : '') + '" aria-hidden="true">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>';
+    /* 개수는 요약이 필요한 위 두 단계에서만 (아래 단계마다 같은 숫자가 반복되지 않게) */
+    var countHtml = '';
+    if (n.depth <= 2 && (n.count > 1 || n.count > n.left)) {
+      countHtml = '<span class="st-count">' +
+        (n.left ? '<span class="st-left">' + n.left + '개 살 것</span>' + (n.count > n.left ? ' · ' : '') : '') +
+        (n.count > n.left ? (n.count - n.left) + '개 완료' : '') +
+        '</span>';
+    }
     return '<li class="shop-node" data-depth="' + n.depth + '">' +
       '<button class="shop-row" type="button" data-shop-node="' + esc(key) + '"' +
         ' data-depth="' + n.depth + '" aria-expanded="' + open + '">' +
         caret +
         '<span class="st-name">' + esc(n.label) + '</span>' +
-        '<span class="st-count">' + (n.left ? '<span class="st-left">' + n.left + '개 살 것</span>' + (n.count > n.left ? ' · ' : '') : '') +
-          (n.count > n.left ? n.count - n.left + '개 완료' : (n.left ? '' : n.count + '개 완료')) + '</span>' +
+        countHtml +
       '</button>' + inner + '</li>';
   }
 
