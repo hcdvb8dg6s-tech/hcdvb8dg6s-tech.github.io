@@ -2,17 +2,17 @@
    - 같은 출처의 파일은 네트워크 우선(업데이트 반영), 실패 시 캐시
    - 지도 타일 · Nominatim은 캐시하지 않음
 */
-var CACHE = 'travel-map-v7';
+var CACHE = 'travel-map-v8';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.1.4',
-  './app.js?v=1.1.4',
-  './manifest.webmanifest',
-  './icon-192.png',
-  './icon-512.png',
-  './icon-64.png',
-  './apple-touch-icon.png'
+  './style.css?v=1.1.5',
+  './app.js?v=1.1.5',
+  './manifest.webmanifest?v=1.1.5',
+  './icon-192.png?v=1.1.5',
+  './icon-512.png?v=1.1.5',
+  './icon-64.png?v=1.1.5',
+  './apple-touch-icon.png?v=1.1.5'
 ];
 
 self.addEventListener('install', function (e) {
