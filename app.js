@@ -3913,11 +3913,12 @@
     return roots;
   }
 
-  function shopItemRowHtml(it) {
+  function shopItemRowHtml(it, parentLabel) {
+    var up = normName(parentLabel || '');
     var meta = [];
-    if (it.shop) meta.push('<span class="si-shop">' + esc(it.shop) + '</span>');
+    if (it.shop && normName(it.shop) !== up) meta.push('<span class="si-shop">' + esc(it.shop) + '</span>');
     var where = [it.country, it.city].filter(Boolean).join(' · ');
-    if (where) meta.push('<span>' + esc(where) + '</span>');
+    if (where && normName(where) !== up) meta.push('<span>' + esc(where) + '</span>');
     if (it.memo) meta.push('<span>' + esc(shortName(it.memo)) + '</span>');
     var metaHtml = '';
     for (var i = 0; i < meta.length; i++) {
@@ -3945,7 +3946,7 @@
 
   function shopNodeOpen(n) {
     var key = regionKey(n.path);
-    return (key in shopOpen) ? !!shopOpen[key] : n.depth <= 2;   // 처음엔 국내/해외·나라까지 펼쳐 둔다
+    return (key in shopOpen) ? !!shopOpen[key] : true;   // 처음엔 품목까지 다 보이게 — 누르면 접힌다
   }
 
   function shopNodeHtml(n) {
@@ -3954,7 +3955,7 @@
     var inner = '';
     if (n.items.length) {
       inner += '<ul class="shop-items"' + (open ? '' : ' hidden') + '>' +
-        n.items.map(shopItemRowHtml).join('') + '</ul>';
+        n.items.map(function (it) { return shopItemRowHtml(it, n.label); }).join('') + '</ul>';
     }
     if (n.kids.length) {
       inner += '<ul class="shop-children" role="group"' + (open ? '' : ' hidden') + '>' +
