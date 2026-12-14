@@ -258,6 +258,7 @@
       state.places = Array.isArray(s.places) ? s.places : [];
       state.trips = Array.isArray(s.trips) ? s.trips : [];
       state.dismissed = Array.isArray(s.dismissed) ? s.dismissed : [];
+      state.bndTry = (s.bndTry && typeof s.bndTry === 'object') ? s.bndTry : {};
       state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, s.settings || {});
     }
     bmeta = lsGet(K_BIDX, {}) || {};
@@ -283,6 +284,7 @@
       if (!t.days || typeof t.days !== 'object') t.days = {};
     });
     if (!Array.isArray(state.dismissed)) state.dismissed = [];
+    if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
   }
 
   function saveState() {
@@ -3437,7 +3439,7 @@
           }
           keys.forEach(function (k) { lsDel(k); });
         } catch (e) {}
-        state = { version: 1, places: [], trips: [], dismissed: [], settings: { showBoundaries: true, hintDismissed: false } };
+        state = { version: 1, places: [], trips: [], dismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
         bmeta = {}; bindex = {}; geomCache = {};
         saveState();
         renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
@@ -4259,6 +4261,7 @@
   /* 받아 온 목록을 이 기기 기록에 합친다 — 겹치는 곳은 건너뛴다 */
   function mergeServerPlaces(list) {
     if (!Array.isArray(state.dismissed)) state.dismissed = [];
+    if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
     var now = Date.now(), added = [], changed = [];
     list.forEach(function (raw) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
@@ -4283,15 +4286,26 @@
     return { added: added, changed: changed };
   }
 
-  /* 새로 들어온 곳들의 동네 경계를 조용히 채운다 (이번에 한 번 시도한 곳은 다시 묻지 않음) */
+  /* 새로 들어온 곳들의 동네 경계를 조용히 채운다
+     · 이번에 한 번 시도한 곳은 다시 묻지 않는다
+     · 한 번 시도한 곳은 하루 뒤에 다시 시도한다 (Nominatim에 매번 묻지 않게) */
+  var BND_RETRY_MS = 24 * 60 * 60 * 1000;
   function fillServerBoundaries(list) {
-    var todo = [];
+    if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
+    var todo = [], now = Date.now(), noted = false;
     list.forEach(function (p) {
       if (!p || p.boundaryId || serverBndTried[p.id]) return;
+      var key = p.srcId || p.id;
+      var tried = +state.bndTry[key] || 0;
+      if (tried && now - tried < BND_RETRY_MS) return;      // 최근에 해 봤으면 건너뛴다
       serverBndTried[p.id] = 1;
+      state.bndTry[key] = now;
+      noted = true;
       todo.push(p);
     });
-    if (todo.length) runImportBoundaries(todo, { quiet: true });
+    if (!todo.length) return;
+    if (noted) saveState();
+    runImportBoundaries(todo, { quiet: true });
   }
 
   /* 저장소의 places.json 을 받아 이 기기 기록에 합친다 (조용히 · 실패해도 그냥 넘어감) */
