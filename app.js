@@ -4323,19 +4323,23 @@
         : (data && Array.isArray(data.places) ? data.places : null);
       if (!list || !list.length) return false;
       var res = mergeServerPlaces(list.slice(0, SERVER_PLACES_MAX));
-      if (!res.added.length && !res.changed.length) return false;
-      if (res.added.length) { filterCat = 'all'; filterType = 'all'; renderFilters(); }
-      saveState();
-      renderSheet();
-      renderMap();
-      if (currentTab === 'trip') renderTrip();
-      if (res.added.length) {
+      var grew = res.added.length > 0;
+      if (grew || res.changed.length) {
+        if (grew) { filterCat = 'all'; filterType = 'all'; renderFilters(); }
+        saveState();
+        renderSheet();
+        renderMap();
+        if (currentTab === 'trip') renderTrip();
+      }
+      if (grew) {
         toast(res.added.length === 1
           ? '비서가 담아 둔 ‘' + shortName(res.added[0].name) + '’' + objParticle(res.added[0].name) + ' 가져왔어요'
           : '비서가 담아 둔 새 장소 ' + res.added.length + '곳을 가져왔어요', 3200);
-        try { fillServerBoundaries(res.added); } catch (e) {}
       }
-      return true;
+      // 비서가 담아 준 곳 중 경계가 아직 빈 곳은 조용히 채운다 (이번에 한 번만 시도)
+      var need = state.places.filter(function (p) { return p.srcId && !p.boundaryId; });
+      if (need.length) { try { fillServerBoundaries(need); } catch (e) {} }
+      return grew || res.changed.length > 0;
     }, function () { return false; })            // 인터넷이 끊겼거나 못 받음
       .then(done, done);
     return serverSyncBusy;
