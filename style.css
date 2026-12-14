@@ -216,6 +216,24 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 .cloud-actions{ display: flex; gap: 8px; margin-top: 12px; }
 .cloud-actions .btn-primary{ flex: 1 1 auto; }
 .cloud-actions .btn-ghost{ flex: 0 0 auto; }
+/* 모달 안에서는 세로로 한 줄씩 — 좁은 화면에서 글자가 세로로 찌그러지지 않게 */
+.cloud-actions.stack{
+  flex-direction: column;
+  gap: 10px;
+}
+.cloud-actions.stack .btn-primary,
+.cloud-actions.stack .btn-ghost,
+.cloud-actions.stack .btn-quiet{
+  flex: 0 0 auto;
+  width: 100%;
+  white-space: nowrap;
+}
+.cloud-newer{
+  display: inline-block;
+  margin-top: 3px;
+  font-weight: 650;
+  color: var(--visited-2);
+}
 .cloud-note{ margin-top: 9px; }
 .cloud-error{
   font-size: 11.5px;
@@ -559,6 +577,7 @@ body.picking #fab-add{ display: none; }
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .btn-primary:active{ transform: scale(.97); }
 .btn-primary:disabled{ opacity: .55; }
@@ -570,6 +589,7 @@ body.picking #fab-add{ display: none; }
   color: var(--ink-2);
   font-size: 14.5px;
   font-weight: 650;
+  white-space: nowrap;
 }
 .btn-ghost:active{ transform: scale(.97); }
 .btn-quiet{
@@ -581,6 +601,7 @@ body.picking #fab-add{ display: none; }
   color: var(--ink-2);
   font-size: 13.5px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .btn-quiet:active{ background: var(--paper-2); }
 .btn-danger{

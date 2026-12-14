@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.8';
+  var APP_VERSION = '1.1.9';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -14,6 +14,8 @@
   var K_BINDEX = 'tm_bindex_v1';   // 좌표(3자리) → 경계 id 빠른 조회
   var K_BND    = 'tm_bnd_v1_';     // 경계 도형 하나씩 (id별 키)
   var K_CLOUD  = 'tm_cloud_v1';    // 클라우드 연결 정보 (토큰·Gist id) — 기기 브라우저에만
+  var K_MTS    = 'tm_mts_v1';      // 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각
+  var K_ABAK   = 'tm_abak_v1';     // 클라우드 기록으로 덮기 직전의 이 기기 기록 (되돌리기) 
 
   /* ── 상수 ────────────────────────────────────────────────── */
   var NOM = 'https://nominatim.openstreetmap.org';
@@ -282,7 +284,11 @@
   function saveState() {
     var ok = lsSet(K_STATE, state);
     if (!ok) toast('저장 공간이 부족해요. 백업 후 오래된 경계를 정리해 주세요.', 3200);
-    if (ok) { try { scheduleCloudSync(); } catch (e) {} }
+    if (ok) {
+      // 클라우드에서 받아 온 것을 쓰는 중이면 이 기기 변경으로 치지 않는다
+      if (!cloudApplying) lsSet(K_MTS, Date.now());
+      try { scheduleCloudSync(); } catch (e) {}
+    }
     return ok;
   }
 
@@ -2280,7 +2286,16 @@
     stripAddParam();                       // 먼저 지워 새로고침해도 다시 담기지 않게
     var list = decodeAddList(raw);
     if (!list) { toast('링크에 담긴 장소 정보를 읽지 못했어요', 3000); return true; }
-    importPlaces(list);
+    var res = importPlaces(list);
+    // 링크로 담은 곳은 사파리를 바로 닫아도 클라우드에 남도록 1.5초 디바운스를 기다리지 않고 바로 올린다
+    if (res && res.added.length && cloudConnected()) {
+      try {
+        if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+        cloudPending = true;
+        saveCloud();
+        cloudFlush(true);
+      } catch (e) {}
+    }
     return true;
   }
 
@@ -2755,6 +2770,7 @@
     var visited = state.places.filter(function (p) { return p.category === 'visited'; }).length;
     var bCount = Object.keys(bmeta).length;
     var kb = Math.round(storageBytes() / 1024);
+    var bak = autoBackupInfo();
     var isStandalone = (typeof window !== 'undefined' && window.navigator && window.navigator.standalone) ||
       (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
@@ -2776,6 +2792,13 @@
         '<div class="row-item"><span><span class="r-label">지금 담긴 것</span>' +
           '<span class="r-sub">장소 ' + state.places.length + '곳 (다녀온 ' + visited + ') · 여행 ' +
           state.trips.length + '개 · 경계 ' + bCount + '개 · 약 ' + kb + 'KB</span></span></div>' +
+        (bak
+          ? '<button class="row-item" type="button" data-s="restore-bak">' +
+              '<span><span class="r-label">동기화 전 기록</span>' +
+              '<span class="r-sub">' + esc(cloudStamp(bak.at) || '최근') + ' · 장소 ' + bak.places +
+              '곳 · 여행 ' + bak.trips + '개</span></span>' +
+              '<span class="r-value">되돌리기</span></button>'
+          : '') +
         '<input type="file" id="file-import" accept="application/json,.json" hidden>' +
       '</div>' +
 
@@ -2977,6 +3000,8 @@
   var GH_API      = 'https://api.github.com';
   var CLOUD_DEBOUNCE  = 1500;         // 저장 디바운스(ms)
   var CLOUD_MAX_CHARS = 900000;       // Gist 파일 1MB 한도 여유분
+  var CLOUD_CLOCK_SLACK = 1000;       // 두 기기 시계 차이를 감안한 여유(ms)
+  var CLOUD_RESUME_GAP  = 5000;       // 다시 볼 때 당겨오기 최소 간격(ms)
 
   var cloud = { token: '', gistId: '', login: '', lastSync: 0, status: 'off' };
   var cloudTimer = null;
@@ -2985,6 +3010,8 @@
   var cloudBusy = null;               // 진행 중인 저장 Promise
   var cloudPending = false;           // 아직 못 올린 변경이 있음
   var cloudApplying = false;          // 클라우드 데이터를 적용하는 중 (되쏘기 방지)
+  var cloudPullBusy = null;           // 진행 중인 당겨오기 Promise
+  var cloudPullAt = 0;                // 마지막으로 당겨오기를 시도한 시각
   var cloudError = '';
   var cloudFetch = (typeof fetch === 'function') ? fetch.bind(null) : null;
 
@@ -3181,6 +3208,49 @@
     return !state.places.length && !state.trips.length && !Object.keys(bmeta).length;
   }
 
+  /* 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각 */
+  function localUpdatedAt() {
+    var t = +lsGet(K_MTS, 0);
+    return isFinite(t) && t > 0 ? t : 0;
+  }
+
+  /* ── 덮어쓰기 직전 이 기기 기록 보관 (되돌리기) ─────────────
+     자동으로 클라우드 기록을 덮어쓸 때, 잘못되더라도 되돌릴 수 있게
+     이 기기에만 한 칸 남겨 둔다 (지워도 클라우드에는 영향 없음) */
+  function saveAutoBackup() {
+    if (localEmpty()) return true;          // 덮어쓸 게 없음
+    try {
+      return !!lsSet(K_ABAK, { at: Date.now(), state: state, boundaries: collectBoundaries(0) });
+    } catch (e) { return false; }
+  }
+
+  function autoBackupInfo() {
+    var b = lsGet(K_ABAK, null);
+    if (!b || !b.state || !Array.isArray(b.state.places)) return null;
+    return { at: +b.at || 0, places: b.state.places.length, trips: (b.state.trips || []).length };
+  }
+
+  function restoreAutoBackup() {
+    var b = lsGet(K_ABAK, null);
+    if (!b || !b.state) { toast('되돌릴 기록이 없어요'); return; }
+    confirmDialog('동기화 전 기록으로 되돌릴까요?',
+      '장소 ' + b.state.places.length + '곳 · 여행 ' + ((b.state.trips || []).length) + '개로 돌아갑니다.<br>' +
+      '지금 보고 있는 기록은 사라지고, 되돌린 기록이 클라우드에도 올라가요.',
+      '되돌리기', function () {
+        var done = applyPayload({
+          app: 'travel-map', version: 1,
+          updatedAt: new Date(+b.at || Date.now()).toISOString(),
+          state: b.state, boundaries: b.boundaries || {}
+        });
+        if (!done) { toast('되돌리지 못했어요'); return; }
+        lsSet(K_MTS, Date.now());          // 되돌린 기록을 최신으로
+        lsDel(K_ABAK);
+        try { scheduleCloudSync(); } catch (e) {}
+        renderSettings();
+        toast('동기화 전 기록으로 되돌렸어요', 3200);
+      }, false);
+  }
+
   function renderAll() {
     try { renderFilters(); } catch (e) {}
     try { renderSheet(); } catch (e) {}
@@ -3224,6 +3294,9 @@
       lsSet(K_BINDEX, bindex);
 
       saveState();           // cloudApplying 이라 되쏘기 없음
+      // 이 기기 기록은 이제 클라우드와 같은 시점이다
+      var at = Date.parse(payload.updatedAt || '') || 0;
+      lsSet(K_MTS, at > 0 ? at : Date.now());
       renderAll();
       return true;
     } finally {
@@ -3261,6 +3334,7 @@
     }
     cloudSetStatus('syncing');
     var seqAt = cloudSeq;
+    var pushedAt = Date.now();
     cloudBusy = cloudPush().then(function () {
       cloudBusy = null;
       cloud.lastSync = Date.now();
@@ -3278,6 +3352,8 @@
       saveCloud();
       cloudSetStatus('saved');
       if (cloudRetry) { clearTimeout(cloudRetry); cloudRetry = null; }
+      // 방금 올린 시점을 ‘클라우드와 같음’으로 기록해 두어, 다시 열었을 때 불필요하게 당겨오지 않는다
+      lsSet(K_MTS, Math.max(localUpdatedAt(), pushedAt));
       return true;
     }).catch(function (err) {
       cloudBusy = null;
@@ -3336,6 +3412,91 @@
     });
   }
 
+  /* ── 당겨오기 (앱을 열 때 · 다시 볼 때) ───────────────────
+     · 클라우드에 연결돼 있으면 조용히 확인해서
+     · 이 기기가 비었거나 클라우드 쪽이 더 새로우면 묻지 않고 반영한다
+       (사파리에서 담은 곳이 홈 화면 앱에도 그대로 보이게)
+     · 아직 못 올린 이 기기 변경이 있으면 건드리지 않는다
+     ──────────────────────────────────────────────────── */
+  function cloudPull(opts) {
+    opts = opts || {};
+    if (!cloudConnected() || cloudApplying) return Promise.resolve(false);
+    if (cloudPullBusy) return cloudPullBusy;
+    if (cloudBusy) return Promise.resolve(false);
+    if (cloudPending) return Promise.resolve(false);      // 이 기기 변경이 먼저
+    var quiet = opts.quiet !== false;
+    cloudPullAt = Date.now();
+
+    cloudPullBusy = (cloud.gistId
+      ? Promise.resolve(cloud.gistId)
+      : cloudFindGist().then(function (g) {
+          if (!g || !g.id) return '';                    // 아직 저장소가 없으면 이 기기 기준
+          cloud.gistId = g.id;
+          saveCloud();
+          return g.id;
+        })
+    ).then(function (id) {
+      return id ? cloudLoadGist(id) : null;
+    }).then(function (payload) {
+      cloudPullBusy = null;
+      if (!payload || payload.app !== 'travel-map' || !payload.state || !Array.isArray(payload.state.places)) {
+        return false;
+      }
+      var cloudAt = Date.parse(payload.updatedAt || '') || 0;
+      if (!localEmpty() && !(cloudAt > localUpdatedAt() + CLOUD_CLOCK_SLACK)) return false;
+      var hadNothing = localEmpty();
+      // 이 기기 기록을 덮기 전에 한 번 보관해 둔다 (설정에서 되돌리기)
+      if (!hadNothing && !saveAutoBackup()) {
+        cloudError = '이 기기 저장 공간이 부족해 자동 동기화를 잠시 멈췄어요. 설정에서 기록을 정리해 주세요.';
+        cloudSetStatus('error');
+        return false;
+      }
+      if (!applyPayload(payload)) return false;
+      cloud.lastSync = Date.now();
+      cloudError = '';
+      cloudPending = false;
+      saveCloud();
+      cloudSetStatus('saved');
+      if (currentTab === 'settings') renderSettings();
+      if (hadNothing) {
+        if (!quiet) toast('클라우드에서 기록을 되살렸어요', 2600);
+      } else {
+        // 이 기기 기록이 클라우드로 덮인 경우 — 조용히 넘어가면 놓치니 꼭 알린다
+        toast('클라우드 기록으로 맞췄어요 · 이전 기록은 설정에서 되돌릴 수 있어요', 4200);
+      }
+      return true;
+    }).catch(function (err) {
+      cloudPullBusy = null;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return false;                        // 오프라인 — 다음에 다시 확인
+      }
+      cloudError = cloudErrText(err);
+      if (err && err.status === 401) {
+        cloud.token = ''; cloud.gistId = ''; cloud.login = '';
+        cloudPending = false;
+        lsDel(K_CLOUD);
+        cloud.status = 'off';
+        updateCloudChip();
+        if (currentTab === 'settings') renderSettings();
+        toast('토큰이 만료돼 클라우드 연결을 해제했어요. 설정에서 다시 연결해 주세요.', 4200);
+        return false;
+      }
+      cloudSetStatus('error');
+      return false;
+    });
+    return cloudPullBusy;
+  }
+
+  /* 앱으로 돌아왔을 때: 못 올린 변경은 올리고, 아니면 최신 기록을 조용히 당겨온다 */
+  function cloudResume() {
+    if (!cloudConnected() || cloudApplying) return;
+    if (cloudTimer) return;                               // 곧 올라갈 변경이 예약돼 있음
+    if (cloudBusy || cloudPullBusy) return;
+    if (cloudPending) { cloudFlush(); return; }
+    if (Date.now() - cloudPullAt < CLOUD_RESUME_GAP) return;
+    cloudPull({ quiet: true });
+  }
+
   /* ── 연결 ──────────────────────────────────────────────── */
   function cloudConnect(token) {
     token = String(token || '').trim();
@@ -3385,6 +3546,7 @@
         }
         return cloudAskConflict(payload).then(function (choice) {
           if (choice === 'cloud') {
+            saveAutoBackup();          // 이 기기 기록으로 되돌릴 수 있게
             var loaded = applyPayload(payload);
             cloud.lastSync = Date.now(); cloudPending = false; saveCloud();
             cloudSetStatus('saved');
@@ -3425,12 +3587,25 @@
     });
   }
 
+  /* 저장 시각을 ‘12.14 20:41’ 꿨으로 */
+  function cloudStamp(ms) {
+    if (!ms) return '';
+    var d = new Date(ms);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '.' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
   var cloudAskConflict = function (payload) {
     return new Promise(function (resolve) {
       var root = $('#modal-root');
       if (!root) { resolve('cancel'); return; }
       var cnt = (payload && payload.state && payload.state.places ? payload.state.places.length : 0);
-      var when = payload && payload.updatedAt ? String(payload.updatedAt).slice(0, 10) : '';
+      var cloudAt = payload && payload.updatedAt ? (Date.parse(payload.updatedAt) || 0) : 0;
+      var when = cloudStamp(cloudAt) || (payload && payload.updatedAt ? String(payload.updatedAt).slice(0, 10) : '');
+      var mineAt = localUpdatedAt();
+      var mineWhen = cloudStamp(mineAt);
+      var newer = (cloudAt && mineAt && Math.abs(cloudAt - mineAt) > CLOUD_CLOCK_SLACK)
+        ? (cloudAt > mineAt ? '클라우드' : '이 기기') : '';
       var id = 'cc-' + Date.now();
       root.insertAdjacentHTML('beforeend',
         '<div class="modal" id="' + id + '">' +
@@ -3439,13 +3614,14 @@
               '<h3 style="font-size:16px;font-weight:750;margin-bottom:8px">클라우드에 저장된 기록이 있어요</h3>' +
               '<p style="font-size:13px;color:var(--ink-2);line-height:1.65">' +
                 '클라우드: 장소 ' + cnt + '곳' + (when ? ' · ' + esc(when) + ' 저장' : '') + '<br>' +
-                '이 기기: 장소 ' + state.places.length + '곳<br><br>' +
+                '이 기기: 장소 ' + state.places.length + '곳' + (mineWhen ? ' · ' + esc(mineWhen) + ' 저장' : '') + '<br><br>' +
                 '어느 쪽을 남길까요? 고른 쪽으로 나머지가 덮어써져요.' +
+                (newer ? '<br><span class="cloud-newer">최근에 바뀐 쪽: ' + newer + '</span>' : '') +
               '</p>' +
-              '<div class="cloud-actions" style="margin-top:14px">' +
-                '<button class="btn-primary" type="button" data-cc="cloud" style="width:100%">클라우드에서 불러오기</button>' +
-                '<button class="btn-ghost" type="button" data-cc="device" style="width:100%">이 기기 기록으로 덮어쓰기</button>' +
-                '<button class="btn-quiet" type="button" data-cc="cancel" style="width:100%">나중에</button>' +
+              '<div class="cloud-actions stack" style="margin-top:14px">' +
+                '<button class="btn-primary" type="button" data-cc="cloud">클라우드에서 불러오기</button>' +
+                '<button class="btn-ghost" type="button" data-cc="device">이 기기 기록으로 덮어쓰기</button>' +
+                '<button class="btn-quiet" type="button" data-cc="cancel">나중에</button>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -3685,6 +3861,7 @@
         else if (act === 'reset') resetAll();
         else if (act === 'cloud-sync') cloudSyncNow();
         else if (act === 'cloud-off') cloudDisconnect();
+        else if (act === 'restore-bak') restoreAutoBackup();
       });
     }
 
@@ -3696,6 +3873,19 @@
     });
     window.addEventListener('pageshow', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 120);
+      setTimeout(function () { cloudResume(); }, 300);      // 홈 화면 앱으로 돌아올 때도 최신으로
+    });
+    window.addEventListener('focus', function () {
+      setTimeout(function () { cloudResume(); }, 300);
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        setTimeout(function () { cloudResume(); }, 250);
+      } else if (cloudConnected() && cloudPending && cloudTimer) {
+        // 닫는 중에 디바운스를 기다리다 잃지 않도록 바로 한 번 올린다 (실패하면 다음에 다시)
+        clearTimeout(cloudTimer); cloudTimer = null;
+        cloudFlush();
+      }
     });
     window.addEventListener('online', function () {
       if (cloudConnected() && cloudPending) {
@@ -3745,6 +3935,12 @@
 
     if (!state.places.length) {
       setTimeout(function () { toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000); }, 700);
+    }
+
+    // 클라우드에 연결돼 있으면 앱을 열 때 최신 기록을 조용히 맞춘다
+    // (사파리에서 담은 곳이 홈 화면 앱에도 그대로 보이게 — 첫 화면을 그린 뒤 백그라운드로)
+    if (cloudConnected()) {
+      setTimeout(function () { cloudResume(); }, 600);
     }
 
     // 클라우드 연결 상태에서 미처 못 올린 변경이 있으면 잠시 뒤 재시도
@@ -3858,6 +4054,10 @@
           findGist: cloudFindGist,
           loadGist: cloudLoadGist,
           push: cloudPush,
+          pull: cloudPull,
+          resume: cloudResume,
+          localUpdatedAt: localUpdatedAt,
+          askConflict: function (p) { return cloudAskConflict(p); },
           cardHtml: cloudCardHtml,
           disconnect: cloudDisconnect,
           info: function () {
@@ -3877,6 +4077,7 @@
             if (cloudRetry) { clearTimeout(cloudRetry); cloudRetry = null; }
             cloud = { token: '', gistId: '', login: '', lastSync: 0, status: 'off' };
             cloudPending = false; cloudError = ''; cloudApplying = false; cloudBusy = null; cloudSeq = 0;
+            cloudPullBusy = null; cloudPullAt = 0;
             lsDel(K_CLOUD);
             updateCloudChip();
           },
