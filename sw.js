@@ -1,18 +1,18 @@
 /* 여행 지도 서비스워커
    - 같은 출처의 파일은 네트워크 우선(업데이트 반영), 실패 시 캐시
-   - 지도 타일 · Nominatim은 캐시하지 않음
+   - 지도 타일 · Nominatim · Photon 응답은 캐시하지 않음
 */
-var CACHE = 'travel-map-v10';
+var CACHE = 'travel-map-v11';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.1.7',
-  './app.js?v=1.1.7',
-  './manifest.webmanifest?v=1.1.7',
-  './icon-192.png?v=1.1.7',
-  './icon-512.png?v=1.1.7',
-  './icon-64.png?v=1.1.7',
-  './apple-touch-icon.png?v=1.1.7'
+  './style.css?v=1.1.8',
+  './app.js?v=1.1.8',
+  './manifest.webmanifest?v=1.1.8',
+  './icon-192.png?v=1.1.8',
+  './icon-512.png?v=1.1.8',
+  './icon-64.png?v=1.1.8',
+  './apple-touch-icon.png?v=1.1.8'
 ];
 
 self.addEventListener('install', function (e) {

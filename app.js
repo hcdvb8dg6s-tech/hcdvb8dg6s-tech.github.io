@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.7';
+  var APP_VERSION = '1.1.8';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -94,6 +94,7 @@
   var draft = null;
   var searchList = [];
   var searchSeq = 0;
+  var autoName = '';               // 검색 결과로 자동으로 채운 이름 (사용자가 친 이름과 구분)
   var resolveSeq = 0;
   var bndLoading = false;
   var bndError = false;
@@ -544,11 +545,326 @@
     };
   }
 
-  function searchPlaces(q) {
-    return nomRequest('/search', {
-      q: q, addressdetails: 1, polygon_geojson: 1, limit: 8
-    }).then(function (arr) {
+  function nomSearch(q, extra) {
+    var params = Object.assign({ q: q, addressdetails: 1, polygon_geojson: 1, limit: 8 }, extra || {});
+    return nomRequest('/search', params).then(function (arr) {
       return (arr || []).map(normalizeResult);
+    });
+  }
+
+  /* ============================================================
+     3-b. 한국 주소 정제 · 다단계 검색
+     네이버 지도·카카오맵에서 주소를 통째로 복사해 붙여 넣으면
+     괄호(...)·층/호(B1, 1층, 102호)·우편번호·건물명이 섞여 들어와
+     지오코더가 알아보지 못한다. 주소 핵심만 뽑아서
+       ① 정제한 주소 → ② 구+도로명+번지 → ③ 도로명+번지
+     순으로 Nominatim에 물어보고, 그래도 건물번호까지 못 잡으면
+     한국 주소에 강한 Photon(OSM 기반, 키 없이 씀)으로 한 번 더 찾는다.
+     ============================================================ */
+
+  var PHOTON = 'https://photon.komoot.io';
+  var RE_ROAD = /[가-힣]+(?:[0-9]+[가-힣]+)*[0-9]*(?:대로|로|길)$/;
+  var RE_DONG = /[가-힣]+(?:동|읍|면|리)$/;
+  var RE_NUM  = /^(?:산)?[0-9]+(?:-[0-9]+)?$/;
+
+  var KR_SIDO = {};
+  ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원',
+   '충북', '충남', '전북', '전남', '경북', '경남', '제주'].forEach(function (s) {
+    KR_SIDO[s] = 1;
+  });
+  function isSido(t) {
+    if (!t) return false;
+    if (KR_SIDO[t]) return true;
+    for (var k in KR_SIDO) {
+      if (t.indexOf(k) === 0) return true;      // 서울특별시 · 경기도 · 충청북도 …
+    }
+    return false;
+  }
+
+  /* 괄호 · 층/호 · 우편번호 · 상가동 표기를 걷어낸다 (번지의 ‘165-7’은 건드리지 않음) */
+  function stripUnitNoise(input) {
+    var s = String(input == null ? '' : input);
+    s = s.replace(/[\u3000\u00a0]/g, ' ');
+    s = s.replace(/[（]/g, '(').replace(/[）]/g, ')');
+    s = s.replace(/[·ㆍ]/g, ' ');
+    s = s.replace(/\([^)]*\)?/g, ' ');                         // 괄호 주석 (연남동) (우)03981
+    s = s.replace(/(?:우편번호|우)\s*\)?\s*[0-9]{5}/g, ' ');
+    s = s.replace(/\b[0-9]{5}\b/g, ' ');                        // 우편번호 다섯 자리
+    s = s.replace(/(?:지하|지상)\s*[0-9]+\s*층?/g, ' ');
+    s = s.replace(/[0-9]+\s*동\s*[0-9]+\s*호/g, ' ');
+    s = s.replace(/[0-9]+\s*층/g, ' ');
+    s = s.replace(/[0-9]+\s*호/g, ' ');
+    s = s.replace(/\b[Bb]\s*[0-9]+\s*(?:층|[Ff])?/g, ' ');
+    s = s.replace(/\b[0-9]+\s*[Ff]\b/g, ' ');
+    s = s.replace(/#\s*[0-9]+/g, ' ');
+    s = s.replace(/[0-9]+\s*동(?:\s|$)/g, ' ');               // ‘101동’ 같은 상가동 표기
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  /* 붙여 넣은 글에서 한국 주소 핵심을 뽑는다.
+     반환: { raw, clean, kind:'road'|'jibun', name, num, si, gu, dong, core, street, variants }
+     주소 꼴이 아니면(상호명 검색 등) null */
+  function parseKoreanAddress(raw) {
+    var original = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    if (!original) return null;
+
+    var hints = [];
+    (original.match(/\([^)]*\)/g) || []).forEach(function (g) {
+      g.replace(/[()]/g, ' ').split(/\s+/).forEach(function (t) {
+        if (t && t.length <= 20) hints.push(t);
+      });
+    });
+
+    var clean = stripUnitNoise(original);
+    var tokens = clean.split(' ').filter(Boolean);
+    if (tokens.length < 2) return null;
+
+    var idx = -1, kind = '', name = '', num = '';
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      var nx = tokens[i + 1] || '';
+      // ‘성미산로165-7’처럼 붙여 쓴 경우
+      var glued = /^([가-힣]+(?:[0-9]+[가-힣]+)*[0-9]*(?:대로|로|길))([0-9]+(?:-[0-9]+)?)$/.exec(t);
+      if (glued) { idx = i; kind = 'road'; name = glued[1]; num = glued[2]; break; }
+      if (!RE_NUM.test(nx)) continue;
+      if (RE_ROAD.test(t)) { idx = i; kind = 'road'; name = t; num = nx; break; }
+      if (RE_DONG.test(t)) { idx = i; kind = 'jibun'; name = t; num = nx; break; }
+    }
+    if (idx < 0) return null;
+
+    var prefix = tokens.slice(0, idx);
+    var si = '', gu = '';
+    prefix.forEach(function (t) {
+      if (!si && isSido(t)) { si = t; return; }
+      if (t.length >= 2 && /(?:구|군|시)$/.test(t) && !isSido(t)) gu = t;   // 가장 좁은(마지막) 구·시·군
+    });
+
+    var dong = '';
+    if (kind === 'jibun') dong = name;
+    else {
+      hints.concat(prefix).forEach(function (t) {
+        if (!dong && t !== name && RE_DONG.test(t)) dong = t;
+      });
+    }
+
+    var core = prefix.concat([name, num]).join(' ');
+    var variants = [];
+    function add(v) {
+      var s = String(v || '').replace(/\s+/g, ' ').trim();
+      if (s.length < 2) return;
+      if (variants.indexOf(s) < 0) variants.push(s);
+    }
+    add(core);                                        // ① 시/도 + 구 + 도로명 + 번지
+    add([gu, name, num].join(' '));                   // ② 구 + 도로명 + 번지
+    add([name, num].join(' '));                       // ③ 도로명 + 번지
+    if (dong && kind !== 'jibun') add([dong, name, num].join(' '));   // ④ 동 + 도로명 + 번지
+
+    return {
+      raw: original, clean: clean, kind: kind, name: name, num: num,
+      si: si, gu: gu, dong: dong, core: core,
+      street: [num, name].join(' '), variants: variants
+    };
+  }
+
+  function numKey(v) { return String(v == null ? '' : v).replace(/[^0-9-]/g, ''); }
+  function escRe(s) { return String(s == null ? '' : s).replace(/[.\\+*?^$()\[\]{}|]/g, '\\$&'); }
+
+  /* 결과가 이 주소에 얼마나 맞는지 — 3 건물번호 일치 · 2 같은 번지대 · 1 도로/동만 일치 */
+  function houseScore(r, p) {
+    if (!r || !p) return 0;
+    var a = r.addr || {};
+    var d = String(r.display || '');
+    var want = numKey(p.num);
+    var got = numKey(a.house_number);
+    if (want && got && got === want) return 3;
+    if (want && new RegExp('(?:^|[\\s,])' + want + '(?:[\\s,]|$)').test(d)) return 3;
+    if (want && got && got.split('-')[0] === want.split('-')[0]) return 2;
+    if (p.name && (a.road === p.name ||
+      new RegExp('(?:^|[\\s,])' + escRe(p.name) + '(?:[\\s,]|$)').test(d))) return 1;
+    if (p.dong && (a.suburb === p.dong || a.neighbourhood === p.dong ||
+      new RegExp('(?:^|[\\s,])' + escRe(p.dong) + '(?:[\\s,]|$)').test(d))) return 1;
+    return 0;
+  }
+
+  function rankResults(list, p) {
+    var out = (list || []).map(function (r, i) {
+      r.score = houseScore(r, p);
+      r.approx = !!p && r.score < 3;
+      r.idx = i;
+      return r;
+    });
+    out.sort(function (a, b) { return (b.score - a.score) || (a.idx - b.idx); });
+    return out;
+  }
+
+  /* 붙여 넣은 주소의 도로·동과 무관한 결과는 버린다.
+     (전부 무관하면 빈 목록 — 엉뚱한 동네·다른 나라 결과를 보여 주지 않는다) */
+  function filterByAddress(list, p) {
+    if (!p) return list || [];
+    return (list || []).filter(function (r) { return houseScore(r, p) >= 1; });
+  }
+
+  /* 지번 주소는 OSM에 거의 없어서, 같은 번지대가 아니면 동네 경계 결과만 남긴다
+     (동네 안 아무 가게나 보여 주면 엉뚱한 핀이 된다) */
+  function jibunArea(list, p) {
+    var near = (list || []).filter(function (r) { return (r.score || 0) >= 2; });
+    if (near.length) return near;
+    var area = (list || []).filter(function (r) {
+      var a = r.addr || {};
+      var lv = String(r.addresstype || r.type || '');
+      var same = (p.dong && (a.suburb === p.dong || a.quarter === p.dong ||
+        a.neighbourhood === p.dong || r.name === p.dong));
+      return same && /suburb|quarter|neighbourhood|village|borough|town/.test(lv);
+    });
+    var out = [], seen = {};
+    area.forEach(function (r) {
+      var k = (r.name || '') + '|' + (+r.lat).toFixed(2) + ',' + (+r.lon).toFixed(2);
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(r);
+    });
+    return out;
+  }
+
+  /* ── Photon 폴백 (OSM 기반 · 키 없음) ─────────────────────── */
+  function photonResult(f) {
+    var p = (f && f.properties) || {};
+    var c = (f && f.geometry && f.geometry.coordinates) || [];
+    var lon = +c[0], lat = +c[1];
+    if (!isFinite(lat) || !isFinite(lon)) return null;
+    var road = p.street || '';
+    var num = p.housenumber || '';
+    if (!road && p.name && (p.type === 'street' || p.osm_key === 'highway')) road = p.name;
+    var dong = p.district || p.locality || '';
+    var state = p.state || '';
+    var addr = {};
+    if (road) addr.road = road;
+    if (num) addr.house_number = num;
+    if (dong) addr.suburb = dong;
+    if (p.city) addr.city = p.city;
+    if (state) addr.state = state;
+    if (p.postcode) addr.postcode = p.postcode;
+    addr.country = p.country || '';
+    addr.country_code = String(p.countrycode || '').toLowerCase();
+    var name = String(p.name || '').trim() ||
+      [road, num].filter(Boolean).join(' ') || dong || p.city || '';
+    var display = [[road, num].filter(Boolean).join(' '), dong, p.city, state, p.country]
+      .filter(Boolean).join(', ');
+    return {
+      osm: 'p' + (p.osm_type || '') + (p.osm_id || ''),
+      name: name,
+      display: display || name,
+      lat: lat, lon: lon,
+      type: p.osm_value || p.type || '',
+      addresstype: p.type || p.osm_value || '',
+      addr: addr, geom: null,
+      country: p.country || '',
+      cc: String(p.countrycode || '').toLowerCase(),
+      city: p.city || dong || '',
+      area: 0,
+      src: 'photon'
+    };
+  }
+
+  function photonSearch(q) {
+    var url = PHOTON + '/api/?' + queryString({ q: q, limit: 6 });
+    function run() {
+      var wait = NOM_DELAY - (Date.now() - nomLast);
+      return sleep(wait > 0 ? wait : 0).then(function () {
+        nomLast = Date.now();
+        var attempt = 0;
+        function once() {
+          attempt++;
+          return httpFetch(url, { headers: { Accept: 'application/json' } }).then(function (res) {
+            if (res.ok) return res.json();
+            if ((res.status === 429 || res.status === 503) && attempt < 2) return sleep(1400).then(once);
+            throw new Error('http_' + res.status);
+          }, function (e) {
+            if (attempt < 2) return sleep(700).then(once);
+            throw e;
+          });
+        }
+        return once();
+      });
+    }
+    var p2 = nomChain.then(run, run);
+    nomChain = p2.then(function () {}, function () {});
+    return p2.then(function (data) {
+      return ((data && data.features) || []).map(photonResult).filter(Boolean);
+    });
+  }
+
+  function mergeResults(first, second) {
+    var out = [], seen = {};
+    (first || []).concat(second || []).forEach(function (r) {
+      if (!r) return;
+      var k = (r.osm || '') + '|' + (r.name || '');
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(r);
+    });
+    return out;
+  }
+
+  /* 주소 검색: 여러 단계로 물어보고 가장 잘 맞는 결과를 돌려준다.
+     stale()이 true가 되면(다른 검색을 시작함) 남은 요청을 멈춘다. */
+  function searchPlaces(q, stale) {
+    var text = String(q == null ? '' : q).trim();
+    var p = parseKoreanAddress(text);
+    var isStale = function () { return !!(stale && stale()); };
+
+    if (!p) {
+      return nomSearch(text).then(function (list) { return rankResults(list, null); });
+    }
+
+    var best = null;        // 첫 번째로 나온 결과 (도로 수준일 수 있음)
+    var precise = null;     // 건물번호까지 맞은 결과
+
+    function step(i) {
+      if (isStale() || i >= p.variants.length) return Promise.resolve();
+      return nomSearch(p.variants[i]).then(function (list) {
+        if (isStale()) return;
+        if (list && list.length) {
+          var ranked = rankResults(list, p);
+          if (!best) best = ranked;
+          if (ranked[0] && ranked[0].score >= 3) { precise = ranked; return; }
+          return;                       // 도로 수준 결과가 나왔으니 더 좁히지 않고 폴백으로
+        }
+        return step(i + 1);             // 결과가 비면 더 핵심적인 주소로
+      }, function () {
+        if (isStale()) return;
+        return step(i + 1);
+      });
+    }
+
+    function finish(list) {
+      var out = filterByAddress(list, p);
+      return p.kind === 'jibun' ? jibunArea(out, p) : out;
+    }
+
+    function structured() {
+      if (best && best.length) return Promise.resolve(finish(best));
+      if (!p.name || !p.num) return Promise.resolve([]);
+      return nomRequest('/search', {
+        street: p.street, city: p.gu, state: p.si, country: '대한민국',
+        addressdetails: 1, polygon_geojson: 1, limit: 5
+      }).then(function (arr) {
+        return finish(rankResults((arr || []).map(normalizeResult), p));
+      }, function () { return []; });
+    }
+
+    return step(0).then(function () {
+      if (isStale()) return [];
+      if (precise) return precise;
+      return photonSearch(p.core || p.clean).then(function (plist) {
+        if (isStale()) return [];
+        var mine = filterByAddress(rankResults(plist, p), p);
+        if (mine.length) return finish(mergeResults(mine, best || []));
+        return structured();
+      }, function () {
+        if (isStale()) return [];
+        return structured();
+      });
     });
   }
 
@@ -1073,6 +1389,7 @@
     }
     resolveSeq++; searchSeq++;
     searchList = [];
+    autoName = '';
     bndLoading = false; bndError = false;
     renderEditor();
   }
@@ -1172,7 +1489,7 @@
               '<span class="field-label">위치</span>' +
               '<div class="search-row">' +
                 '<input class="input" id="e-q" type="search" autocomplete="off" enterkeyhint="search" ' +
-                  'placeholder="지명 · 음식점 검색 (안시, 연남동…)">' +
+                  'placeholder="가게 이름이나 도로명·지번 주소 (예: 성미산로 165-7)">' +
                 '<button class="btn-quiet" type="button" data-e="search">검색</button>' +
               '</div>' +
               '<div class="results" id="e-results"></div>' +
@@ -1310,12 +1627,17 @@
       box.innerHTML = '<div class="results-note"><span class="spinner" ' +
         'style="display:inline-block;vertical-align:-2px;margin-right:6px"></span>찾는 중…</div>';
     }
-    searchPlaces(q).then(function (list) {
+    searchPlaces(q, function () { return seq !== searchSeq; }).then(function (list) {
       if (seq !== searchSeq || !box) return;
       searchList = list;
       if (!list.length) {
-        box.innerHTML = '<div class="results-note">검색 결과가 없어요.<br>' +
-          '‘지도에서 직접 위치 지정’으로 찍을 수 있어요.</div>';
+        var pp = parseKoreanAddress(q);
+        box.innerHTML = '<div class="results-note">검색 결과가 없어요. 도로명·지번 주소를 입력하거나 ' +
+          '‘지도에서 직접 위치 지정’으로 찍을 수 있어요.' +
+          (pp && pp.kind === 'jibun'
+            ? '<br>지번 주소는 지도에 없는 경우가 많아요. 도로명 주소로 찾아보세요.'
+            : '') +
+          '</div>';
         return;
       }
       box.innerHTML = list.map(function (r, i) {
@@ -1323,12 +1645,51 @@
           '<span class="result-pin">' + (r.geom ? '🗺️' : '📍') + '</span>' +
           '<span class="result-main"><span class="result-name">' + esc(r.name) + '</span>' +
           '<span class="result-sub">' + esc(r.display) + '</span></span></button>';
-      }).join('');
+      }).join('') + (list[0] && list[0].approx
+        ? '<div class="results-note">건물번호까지는 찾지 못해 도로·동네 위치로 잡았어요. 핀이 맞는지 한 번 봐 주세요.</div>'
+        : '');
     }, function () {
       if (seq !== searchSeq || !box) return;
       box.innerHTML = '<div class="results-note">지도 검색 서버가 응답하지 않아요.<br>' +
         '잠시 후 다시 시도하거나 지도에서 직접 위치를 찍어 주세요.</div>';
     });
+  }
+
+  /* 주소일 뿐인 결과(도로·행정동·번지 숫자)는 가게 이름으로 쓰지 않는다 */
+  var ADDRESSY_TYPES = {};
+  ['road', 'street', 'highway', 'tertiary', 'secondary', 'primary', 'service',
+   'residential', 'footway', 'path', 'pedestrian', 'unclassified', 'living_street',
+   'track', 'administrative', 'boundary', 'locality', 'place', 'neighbourhood',
+   'suburb', 'quarter', 'city', 'town', 'village', 'hamlet', 'county', 'state',
+   'province', 'region', 'postcode', 'yes'].forEach(function (t) { ADDRESSY_TYPES[t] = 1; });
+
+  function resultNameFor(r) {
+    if (!r) return '';
+    var name = String(r.name || '').trim();
+    if (!name) return '';
+    if (/^[0-9]+(?:-[0-9]+)?$/.test(name)) return '';              // 번지 숫자만
+    if (ADDRESSY_TYPES[String(r.addresstype || r.type || '').toLowerCase()]) return '';
+    var a = r.addr || {};
+    if (name === (a.road || '') || name === (a.suburb || '') || name === (a.city || '')) return '';
+    return name;
+  }
+
+  /* 이름 칸 처리 — 사용자가 적어 둔 이름은 덮어쓰지 않는다.
+     · 비어 있으면 결과 이름을 채운다
+     · 앞선 검색 결과로 자동으로 채운 이름 그대로면 새 결과 이름으로 바꾼다
+     · 직접 적거나 고친 이름은 그대로 둔다 */
+  function preserveName(nameEl, r) {
+    var auto = resultNameFor(r);
+    var typed = String(nameEl.value || '').trim();
+    if (!typed) {
+      if (auto) { nameEl.value = auto; draft.name = auto; autoName = auto; }
+      return;
+    }
+    if (auto && typed === autoName && typed !== auto) {
+      nameEl.value = auto; draft.name = auto; autoName = auto;
+      return;
+    }
+    autoName = '';                        // 사용자가 친 이름
   }
 
   function chooseResult(i) {
@@ -1341,9 +1702,9 @@
     draft.cc = r.cc || '';
     draft.city = r.city || '';
     var nameEl = $('#e-name');
-    if (nameEl && !nameEl.value.trim()) {
-      nameEl.value = r.name;
-      draft.name = r.name;
+    if (nameEl) {
+      preserveName(nameEl, r);
+      if (!nameEl.value.trim()) toast('주소 위치를 잡았어요 · 이름 칸에 가게 이름을 적어 주세요', 2600);
     }
     var box = $('#e-results');
     if (box) box.innerHTML = '';
@@ -3381,6 +3742,14 @@
         pickBest: pickBest,
         resolveBoundary: resolveBoundary,
         normalizeResult: normalizeResult,
+        stripUnitNoise: stripUnitNoise,
+        parseKoreanAddress: parseKoreanAddress,
+        houseScore: houseScore,
+        rankResults: rankResults,
+        photonResult: photonResult,
+        resultNameFor: resultNameFor,
+        search: searchPlaces,
+        getAutoName: function () { return autoName; },
         normalizeLink: normalizeLink,
         safeLink: safeLink,
         linkInfo: linkInfo,
