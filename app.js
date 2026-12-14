@@ -4273,7 +4273,7 @@
       '<div class="card" style="border-color:rgba(180,50,40,.18)">' +
         '<button class="row-item" type="button" data-s="reset" style="border-bottom:0">' +
           '<span><span class="r-label" style="color:#A3342A">모든 데이터 삭제</span>' +
-          '<span class="r-sub">장소·여행·경계를 모두 지웁니다</span></span></button>' +
+          '<span class="r-sub">장소·여행·살 것·경계를 모두 지웁니다</span></span></button>' +
       '</div>' +
       '<p class="sub" style="text-align:center;color:var(--ink-3);font-size:11px;margin-top:6px">' +
         '여행 지도 · made for 박지유</p>';
@@ -5125,7 +5125,7 @@
       return head +
         '<p class="cloud-state" id="cloud-status"><span class="cloud-dot" data-state="' + esc(cloud.status) + '"></span>' +
           esc(CLOUD_STATUS_TEXT[cloud.status] || CLOUD_STATUS_TEXT.off) + '</p>' +
-        '<p class="sub">Safari 기록을 지워도 장소·여행·경계가 사라지지 않도록 내 GitHub 비공개 Gist에 자동으로 저장해요. ' +
+        '<p class="sub">Safari 기록을 지워도 장소·여행·살 것·경계가 사라지지 않도록 내 GitHub 비공개 Gist에 자동으로 저장해요. ' +
         '토큰은 이 기기 브라우저에만 보관되고, 저장소에는 장소 데이터만 올라갑니다.</p>' +
         '<a class="row-item cloud-link" href="https://github.com/settings/tokens/new?scopes=gist&description=TravelMap" target="_blank" rel="noopener">' +
           '<span><span class="r-label">1. GitHub 토큰 만들기</span>' +
@@ -5153,7 +5153,7 @@
         '<button class="btn-primary" type="button" data-s="cloud-sync">지금 동기화</button>' +
         '<button class="btn-ghost" type="button" data-s="cloud-off">연결 해제</button>' +
       '</div>' +
-      '<p class="sub cloud-note">장소·여행·경계가 바뀌면 1~2초 뒤 자동으로 저장돼요. 인터넷이 끊기면 연결되는 대로 다시 저장합니다.</p>' +
+      '<p class="sub cloud-note">장소·여행·살 것·경계가 바뀌면 1~2초 뒤 자동으로 저장돼요. 인터넷이 끊기면 연결되는 대로 다시 저장합니다.</p>' +
       '<p class="cloud-error" id="cloud-error"' + (cloudError ? '' : ' hidden') + '>' + esc(cloudError) + '</p>' +
       '</div>';
   }
