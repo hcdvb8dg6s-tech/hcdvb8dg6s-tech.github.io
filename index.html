@@ -11,12 +11,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="여행 지도">
 <meta name="format-detection" content="telephone=no">
-<link rel="manifest" href="./manifest.webmanifest?v=1.1.14">
-<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=1.1.14">
-<link rel="icon" type="image/png" sizes="64x64" href="./icon-64.png?v=1.1.14">
+<link rel="manifest" href="./manifest.webmanifest?v=1.1.15">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=1.1.15">
+<link rel="icon" type="image/png" sizes="64x64" href="./icon-64.png?v=1.1.15">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<link rel="stylesheet" href="./style.css?v=1.1.14">
+<link rel="stylesheet" href="./style.css?v=1.1.15">
 </head>
 <body>
 <div id="app">
@@ -91,6 +91,11 @@
       <div class="screen" id="trip-screen"></div>
     </section>
 
+    <!-- ── 살 것 ─────────────────────────────────────────── -->
+    <section id="view-shop" class="view" aria-label="살 것">
+      <div class="screen" id="shop-screen"></div>
+    </section>
+
     <!-- ── 설정 ───────────────────────────────────────────── -->
     <section id="view-settings" class="view" aria-label="설정">
       <div class="screen" id="settings-screen"></div>
@@ -107,6 +112,11 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18h5.6a3 3 0 0 0 0-6h-3.6a3 3 0 0 1 0-6h5.6"/></svg>
       <span>여행 기록</span>
     </button>
+    <button class="tab" data-tab="shop" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8h13l-1 12.2a1.4 1.4 0 0 1-1.4 1.3H7.9a1.4 1.4 0 0 1-1.4-1.3L5.5 8Z"/><path d="M9 8V6.2a3 3 0 0 1 6 0V8"/></svg>
+      <span>살 것</span>
+      <span class="tab-badge hidden" id="tab-shop-badge" aria-hidden="true">0</span>
+    </button>
     <button class="tab" data-tab="settings" type="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.3 14.6a1.6 1.6 0 0 0 .3 1.8l.1.1a1.9 1.9 0 1 1-2.7 2.7l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a1.9 1.9 0 1 1-2.7-2.7l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a1.9 1.9 0 1 1 0-3.8h.2a1.6 1.6 0 0 0 1.4-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a1.9 1.9 0 1 1 2.7-2.7l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a1.9 1.9 0 1 1 3.8 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a1.9 1.9 0 1 1 2.7 2.7l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a1.9 1.9 0 1 1 0 3.8h-.2a1.6 1.6 0 0 0-1.5 1Z"/></svg>
       <span>설정</span>
@@ -122,6 +132,6 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<script src="./app.js?v=1.1.14"></script>
+<script src="./app.js?v=1.1.15"></script>
 </body>
 </html>

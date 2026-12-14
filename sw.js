@@ -1,21 +1,22 @@
 /* 여행 지도 서비스워커
    - 같은 출처의 파일은 네트워크 우선(업데이트 반영), 실패 시 캐시
-   - places.json 은 비서가 담아 둔 장소 목록 — 캐시에만 남겨 두고(오프라인용)
+   - places.json · shopping.json 은 비서가 담아 둔 장소·살 것 목록 — 캐시에만 남겨 두고(오프라인용)
      ?_t= 로 새로고침한 요청은 캐시에 쌓지 않는다
    - 지도 타일 · Nominatim · Photon 응답은 캐시하지 않음
 */
-var CACHE = 'travel-map-v17';
+var CACHE = 'travel-map-v18';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.1.14',
-  './app.js?v=1.1.14',
-  './manifest.webmanifest?v=1.1.14',
+  './style.css?v=1.1.15',
+  './app.js?v=1.1.15',
+  './manifest.webmanifest?v=1.1.15',
   './places.json',
-  './icon-192.png?v=1.1.14',
-  './icon-512.png?v=1.1.14',
-  './icon-64.png?v=1.1.14',
-  './apple-touch-icon.png?v=1.1.14'
+  './shopping.json',
+  './icon-192.png?v=1.1.15',
+  './icon-512.png?v=1.1.15',
+  './icon-64.png?v=1.1.15',
+  './apple-touch-icon.png?v=1.1.15'
 ];
 
 self.addEventListener('install', function (e) {

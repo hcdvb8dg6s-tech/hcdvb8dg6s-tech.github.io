@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.14';
+  var APP_VERSION = '1.1.15';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -17,6 +17,7 @@
   var K_KAKAO  = 'tm_kakao_v1';    // 카카오 REST API 키 (선택) — 기기 브라우저에만
   var K_MTS    = 'tm_mts_v1';      // 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각
   var K_ABAK   = 'tm_abak_v1';     // 클라우드 기록으로 덮기 직전의 이 기기 기록 (되돌리기) 
+  var K_SHOP   = 'tm_shopping_v1'; // 살 것 리스트 (JSON 배열 — state.shopping 과 같은 내용)
 
   /* ── 상수 ────────────────────────────────────────────────── */
   var NOM = 'https://nominatim.openstreetmap.org';
@@ -77,7 +78,9 @@
     version: 1,
     places: [],
     trips: [],
+    shopping: [],                                     // 살 것 리스트
     dismissed: [],                                    // 비서가 담아 준 곳 중에서 지유가 지운 id
+    shopDismissed: [],                                // 비서가 넣어 준 살 것 중에서 지유가 지운 id
     settings: { showBoundaries: true, hintDismissed: false }
   };
   var bmeta = {};       // id -> { id, name, level, cc, country, area, ts, pts }
@@ -257,10 +260,15 @@
     if (s && typeof s === 'object') {
       state.places = Array.isArray(s.places) ? s.places : [];
       state.trips = Array.isArray(s.trips) ? s.trips : [];
+      state.shopping = Array.isArray(s.shopping) ? s.shopping : [];
       state.dismissed = Array.isArray(s.dismissed) ? s.dismissed : [];
+      state.shopDismissed = Array.isArray(s.shopDismissed) ? s.shopDismissed : [];
       state.bndTry = (s.bndTry && typeof s.bndTry === 'object') ? s.bndTry : {};
       state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, s.settings || {});
     }
+    // 살 것 리스트는 전용 키(tm_shopping_v1)에도 같은 내용이 남는다 — 있는 쪽을 쓴다
+    var shopDisk = lsGet(K_SHOP, null);
+    if (Array.isArray(shopDisk) && shopDisk.length) state.shopping = shopDisk;
     bmeta = lsGet(K_BIDX, {}) || {};
     bindex = lsGet(K_BINDEX, {}) || {};
     normalizeState();
@@ -283,12 +291,24 @@
       if (!t.id) t.id = uid('t');
       if (!t.days || typeof t.days !== 'object') t.days = {};
     });
+    /* 살 것 — 예전 백업·클라우드 기록에는 없을 수 있다 */
+    if (!Array.isArray(state.shopping)) state.shopping = [];
+    var seenShop = {};
+    state.shopping = state.shopping.map(function (raw) {
+      var it = normalizeShopItem(raw);
+      if (!it) return null;
+      if (seenShop[it.id]) it.id = uid('s');       // 같은 id 가 두 번 나오면 하나를 새 id 로
+      seenShop[it.id] = 1;
+      return it;
+    }).filter(Boolean);
+    if (!Array.isArray(state.shopDismissed)) state.shopDismissed = [];
     if (!Array.isArray(state.dismissed)) state.dismissed = [];
     if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
   }
 
   function saveState() {
     var ok = lsSet(K_STATE, state);
+    if (ok) lsSet(K_SHOP, Array.isArray(state.shopping) ? state.shopping : []);   // 살 것 전용 키 — tm_state_v1 과 같은 내용
     if (!ok) toast('저장 공간이 부족해요. 백업 후 오래된 경계를 정리해 주세요.', 3200);
     if (ok) {
       // 클라우드에서 받아 온 것을 쓰는 중이면 이 기기 변경으로 치지 않는다
@@ -3668,6 +3688,498 @@
   }
 
   /* ============================================================
+     9.5 살 것 리스트 (여행 가서 살 것)
+     ------------------------------------------------------------
+     · 국내/해외 › 나라·시/도 › 도시·동네 › 매장 → 품목 으로 묶어서 보여 준다
+     · 품목 하나 = 체크(구매 완료) · 품목명 · 매장 · 수량 · 메모 · 참고 링크
+     · 저장: state.shopping (tm_state_v1) + 전용 키 tm_shopping_v1
+     · 백업 JSON · 클라우드 Gist 에도 함께 들어간다 (예전 백업은 살 것이 없어도 그대로 열린다)
+     · 비서가 저장소의 shopping.json 에 넣어 둔 살 것도 앱을 열 때 자동으로 합쳐진다
+     ============================================================ */
+  var SHOP_TOPS = [
+    { key: 'kr', label: '🇰🇷 국내' },
+    { key: 'intl', label: '✈️ 해외' }
+  ];
+  var SHOP_TOP_LABEL = { kr: SHOP_TOPS[0].label, intl: SHOP_TOPS[1].label };
+  var SHOP_EXAMPLES = '예: 일본 · 돈키호테 / 프랑스 · 약국 / 광주 · 창억떡';
+  var SHOP_FIELDS = ['name', 'shop', 'country', 'city', 'qty', 'memo', 'link'];
+  var shopFilter = 'all';        // 'all' | 'todo' | 'done'
+  var shopScope = 'all';         // 'all' | 'kr' | 'intl'
+  var shopOpen = {};             // 펼쳐 둔 묶음 경로
+
+  function shopList() {
+    if (!Array.isArray(state.shopping)) state.shopping = [];
+    return state.shopping;
+  }
+
+  function shopDismissList() {
+    if (!Array.isArray(state.shopDismissed)) state.shopDismissed = [];
+    return state.shopDismissed;
+  }
+
+  /* 국내/해외 — 넣어 둔 값(scope · cc · 나라 이름)으로 가린다 */
+  var KR_COUNTRY_NAMES = ['대한민국', '한국', '남한', 'korea', 'south korea', 'kr', 'kor'];
+  function shopScopeKey(item, hint) {
+    var h = String(hint == null ? '' : hint).trim().toLowerCase();
+    if (h === 'kr' || h === 'kor' || h === 'korea' || h === 'domestic') return 'kr';
+    if (h === 'intl' || h === 'foreign' || h === 'abroad') return 'intl';
+    var cc = String((item && item.cc) || '').trim().toLowerCase();
+    if (cc) return cc === 'kr' ? 'kr' : 'intl';
+    var c = String((item && item.country) || '').trim().toLowerCase();
+    if (!c) return 'kr';                       // 아무 정보도 없으면 국내로 — 편집기에서 바꿀 수 있다
+    return KR_COUNTRY_NAMES.indexOf(c) >= 0 ? 'kr' : 'intl';
+  }
+
+  /* 저장소·백업·편집기에서 온 한 품목을 다듬는다 (품목명이 없으면 버림) */
+  function cleanShopItem(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var name = txt(raw.name != null ? raw.name : (raw.item != null ? raw.item : raw.title), 120);
+    if (!name) return null;
+    var it = {
+      name: name,
+      shop: txt(raw.shop != null ? raw.shop : (raw.store != null ? raw.store : raw.place), 60),
+      country: txt(raw.country != null ? raw.country : (raw.sido != null ? raw.sido : raw.region), 60),
+      city: txt(raw.city != null ? raw.city : raw.dong, 60),
+      qty: txt(raw.qty != null ? raw.qty : raw.count, 24),
+      memo: txt(raw.memo != null ? raw.memo : raw.note, 500),
+      link: '',
+      done: raw.done === true || raw.done === 1 || raw.done === 'true' || raw.checked === true,
+      scope: ''
+    };
+    if (it.city && it.country && normName(it.city) === normName(it.country)) it.city = '';
+    if (it.shop && (normName(it.shop) === normName(it.city) || normName(it.shop) === normName(it.country))) it.shop = '';
+    var lk = safeLink(raw.link != null ? raw.link : raw.url);
+    if (lk) it.link = lk;
+    it.scope = shopScopeKey(it, raw.scope != null ? raw.scope : raw.cc);
+    // cc 는 scope 판정에만 쓰고 저장하지 않는다 (scope 하나로 충분)
+    return it;
+  }
+
+  /* 저장된 품목 하나를 온전한 모양으로 (id·시각 보존) */
+  function normalizeShopItem(raw) {
+    var it = cleanShopItem(raw);
+    if (!it) return null;
+    it.id = txt(raw.id, 40) || uid('s');
+    if (raw.srcId) it.srcId = txt(raw.srcId, 64);
+    if (raw.serverOwned === false) it.serverOwned = false;
+    it.createdAt = +raw.createdAt || 0;
+    it.updatedAt = +raw.updatedAt || 0;
+    return it;
+  }
+
+  function findShopItem(id) {
+    var list = shopList();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  /* 살 것 하나를 저장하고 화면·배지·클라우드를 맞춘다 */
+  function saveShop() {
+    if (!Array.isArray(state.shopping)) state.shopping = [];
+    state.shopping = state.shopping.filter(Boolean);
+    saveState();                            // tm_state_v1 + tm_shopping_v1 → 백업 · 클라우드
+    updateShopBadge();
+  }
+
+  function updateShopBadge() {
+    var b = $('#tab-shop-badge');
+    if (!b) return;
+    var n = shopList().filter(function (i) { return !i.done; }).length;
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.classList.toggle('hidden', n === 0);
+    b.setAttribute('data-count', String(n));
+  }
+
+  /* 품목 추가/수정 — 편집기에서 온 값을 품목으로 만든다 */
+  function shopItemFromForm(base) {
+    var name = txt($('#sh-name') ? $('#sh-name').value : '', 120);
+    if (!name) { toast('품목명을 적어 주세요'); return null; }
+    var rawLink = txt($('#sh-link') ? $('#sh-link').value : '', LINK_MAX);
+    var link = '';
+    if (rawLink) {
+      link = normalizeLink(rawLink);
+      if (!link) { toast('링크 주소를 확인해 주세요 · http/https 주소만 담아요'); return null; }
+    }
+    var now = Date.now();
+    var it = {
+      id: (base && base.id) || uid('s'),
+      name: name,
+      shop: txt($('#sh-shop') ? $('#sh-shop').value : '', 60),
+      country: txt($('#sh-country') ? $('#sh-country').value : '', 60),
+      city: txt($('#sh-city') ? $('#sh-city').value : '', 60),
+      qty: txt($('#sh-qty') ? $('#sh-qty').value : '', 24),
+      memo: txt($('#sh-memo') ? $('#sh-memo').value : '', 500),
+      link: link,
+      done: base ? !!base.done : false,
+      scope: shopScopeState,
+      createdAt: (base && base.createdAt) || now,
+      updatedAt: now,
+      serverOwned: false                  // 지유가 직접 적은 품목 — 비서 쪽 내용으로 덮지 않는다
+    };
+    if (it.city && normName(it.city) === normName(it.country)) it.city = '';
+    if (it.shop && (normName(it.shop) === normName(it.city) || normName(it.shop) === normName(it.country))) it.shop = '';
+    if (base && base.srcId) it.srcId = base.srcId;
+    return it;
+  }
+
+  var shopScopeState = 'kr';        // 편집기에서 고른 국내/해외
+
+  /* 예전에 쓴 나라·도시·매장 — 입력할 때 골라 쓰기 */
+  function knownShopValues(key) {
+    var seen = {}, out = [];
+    shopList().forEach(function (it) {
+      var v = txt(it[key], 60);
+      if (!v || seen[v]) return;
+      seen[v] = 1; out.push(v);
+    });
+    return out.sort(function (a, b) { return a.localeCompare(b, 'ko'); });
+  }
+
+  function shopDatalist(id, values) {
+    return '<datalist id="' + id + '">' + values.map(function (v) {
+      return '<option value="' + esc(v) + '"></option>';
+    }).join('') + '</datalist>';
+  }
+
+  /* ── 목록 화면 ───────────────────────────────────────────── */
+  function shopVisible() {
+    var list = shopList().filter(function (it) {
+      if (shopFilter === 'todo' && it.done) return false;
+      if (shopFilter === 'done' && !it.done) return false;
+      if (shopScope !== 'all' && shopScopeKey(it, it.scope) !== shopScope) return false;
+      return true;
+    });
+    return list;
+  }
+
+  function shopScopeIndexOf(label) {
+    for (var i = 0; i < SHOP_TOPS.length; i++) if (SHOP_TOPS[i].label === label) return i;
+    return 99;
+  }
+
+  function shopItemOrder(a, b) {
+    if (!!a.done !== !!b.done) return a.done ? 1 : -1;      // 살 것이 먼저
+    var da = a.updatedAt || a.createdAt || 0, db = b.updatedAt || b.createdAt || 0;
+    if (db !== da) return db - da;
+    return String(a.name).localeCompare(String(b.name), 'ko');
+  }
+
+  /* 품목 목록 → 묶음 나무 (국내·해외 › 나라·시/도 › 도시·동네 › 매장 → 품목) */
+  function buildShopTree(list) {
+    var roots = [];
+    function findNode(arr, label) {
+      for (var i = 0; i < arr.length; i++) if (arr[i].label === label) return arr[i];
+      return null;
+    }
+    (list || []).forEach(function (it) {
+      var top = shopScopeKey(it, it.scope);
+      var path = [SHOP_TOP_LABEL[top]];
+      if (it.country) path.push(it.country);
+      if (it.city) path.push(it.city);
+      if (it.shop) path.push(it.shop);
+      var arr = roots, walk = [];
+      for (var d = 0; d < path.length; d++) {
+        var label = path[d];
+        walk.push(label);
+        var n = findNode(arr, label);
+        if (!n) {
+          n = { label: label, depth: d + 1, path: walk.slice(), kids: [], items: [], top: top };
+          arr.push(n);
+        }
+        if (d === path.length - 1) n.items.push(it);
+        arr = n.kids;
+      }
+    });
+    function countNode(n) {
+      var c = n.items.length, left = n.items.filter(function (i) { return !i.done; }).length;
+      n.kids.forEach(function (k) {
+        var sub = countNode(k);
+        c += sub.count; left += sub.left;
+      });
+      n.count = c; n.left = left;
+      return { count: c, left: left };
+    }
+    function sortNode(arr) {
+      arr.forEach(function (n) { sortNode(n.kids); n.items.sort(shopItemOrder); });
+      arr.sort(function (a, b) {
+        if (b.left !== a.left) return b.left - a.left;        // 아직 살 게 많은 쪽 먼저
+        if (b.count !== a.count) return b.count - a.count;
+        return String(a.label).localeCompare(String(b.label), 'ko');
+      });
+    }
+    roots.forEach(countNode);
+    sortNode(roots);
+    roots.sort(function (a, b) { return shopScopeIndexOf(a.label) - shopScopeIndexOf(b.label); });
+    return roots;
+  }
+
+  function shopItemRowHtml(it) {
+    var meta = [];
+    if (it.shop) meta.push('<span class="si-shop">' + esc(it.shop) + '</span>');
+    var where = [it.country, it.city].filter(Boolean).join(' · ');
+    if (where) meta.push('<span>' + esc(where) + '</span>');
+    if (it.memo) meta.push('<span>' + esc(shortName(it.memo)) + '</span>');
+    var metaHtml = '';
+    for (var i = 0; i < meta.length; i++) {
+      if (i) metaHtml += '<span class="si-dot">·</span>';
+      metaHtml += meta[i];
+    }
+    var info = linkInfo(it.link || '');
+    return '<li class="shop-item' + (it.done ? ' is-done' : '') + '" data-shop-row="' + esc(it.id) + '">' +
+      '<button class="shop-check" type="button" data-shop-check="' + esc(it.id) + '"' +
+        ' aria-pressed="' + (it.done ? 'true' : 'false') + '"' +
+        ' aria-label="' + (it.done ? '구매 완료 취소' : '구매 완료로 표시') + '">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7"/></svg></button>' +
+      '<button class="shop-main" type="button" data-shop-open="' + esc(it.id) + '">' +
+        '<span class="si-name">' + esc(it.name) + '</span>' +
+        (metaHtml ? '<span class="si-meta">' + metaHtml + '</span>' : '') +
+      '</button>' +
+      (it.qty ? '<span class="si-qty">' + esc(it.qty) + '</span>' : '') +
+      (it.link
+        ? '<a class="si-link" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer"' +
+            ' aria-label="' + esc(linkOpenLabel(info)) + '" data-shop-link="' + esc(it.id) + '">' +
+            '<span aria-hidden="true">' + info.icon + '</span></a>'
+        : '') +
+      '</li>';
+  }
+
+  function shopNodeOpen(n) {
+    var key = regionKey(n.path);
+    return (key in shopOpen) ? !!shopOpen[key] : n.depth <= 2;   // 처음엔 국내/해외·나라까지 펼쳐 둔다
+  }
+
+  function shopNodeHtml(n) {
+    var key = regionKey(n.path);
+    var open = shopNodeOpen(n);
+    var inner = '';
+    if (n.items.length) {
+      inner += '<ul class="shop-items"' + (open ? '' : ' hidden') + '>' +
+        n.items.map(shopItemRowHtml).join('') + '</ul>';
+    }
+    if (n.kids.length) {
+      inner += '<ul class="shop-children" role="group"' + (open ? '' : ' hidden') + '>' +
+        n.kids.map(shopNodeHtml).join('') + '</ul>';
+    }
+    var caret = '<span class="st-caret' + (open ? ' open' : '') + '" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>';
+    return '<li class="shop-node" data-depth="' + n.depth + '">' +
+      '<button class="shop-row" type="button" data-shop-node="' + esc(key) + '"' +
+        ' data-depth="' + n.depth + '" aria-expanded="' + open + '">' +
+        caret +
+        '<span class="st-name">' + esc(n.label) + '</span>' +
+        '<span class="st-count">' + (n.left ? '<span class="st-left">' + n.left + '개 살 것</span>' + (n.count > n.left ? ' · ' : '') : '') +
+          (n.count > n.left ? n.count - n.left + '개 완료' : (n.left ? '' : n.count + '개 완료')) + '</span>' +
+      '</button>' + inner + '</li>';
+  }
+
+  function shopTreeHtml(nodes) {
+    if (!nodes || !nodes.length) return '';
+    return '<ul class="shop-tree" role="tree" aria-label="살 것 묶음">' +
+      nodes.map(shopNodeHtml).join('') + '</ul>';
+  }
+
+  function renderShop() {
+    var box = $('#shop-screen');
+    if (!box) return;
+    updateShopBadge();
+    var all = shopList();
+    var todo = all.filter(function (i) { return !i.done; }).length;
+    var done = all.length - todo;
+    var krAll = all.filter(function (i) { return shopScopeKey(i, i.scope) === 'kr'; }).length;
+    var intlAll = all.length - krAll;
+    var shown = shopVisible();
+
+    function chip(kind, key, label, on) {
+      return '<button class="pill" type="button" role="tab" data-shop-' + kind + '="' + key + '"' +
+        ' aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    }
+
+    box.innerHTML =
+      '<div class="screen-head"><div><h2>살 것</h2>' +
+        '<p>' + (all.length
+          ? (todo ? todo + '개 남았어요 · ' : '') + '지역·매장별로 모아 봐요'
+          : '여행 가서 살 것을 지역·매장별로 모아 봐요') + '</p></div>' +
+        '<button class="btn-primary" type="button" data-shop-add="1">+ 추가</button></div>' +
+
+      (all.length
+        ? '<div class="shop-chips">' +
+            chip('filter', 'all', '전체 ' + all.length, shopFilter === 'all') +
+            chip('filter', 'todo', '살 것 ' + todo, shopFilter === 'todo') +
+            chip('filter', 'done', '구매 완료 ' + done, shopFilter === 'done') +
+          '</div>' +
+          '<div class="shop-chips">' +
+            chip('scope', 'all', '전체', shopScope === 'all') +
+            chip('scope', 'kr', SHOP_TOPS[0].label + ' ' + krAll, shopScope === 'kr') +
+            chip('scope', 'intl', SHOP_TOPS[1].label + ' ' + intlAll, shopScope === 'intl') +
+          '</div>' +
+
+          (shown.length
+            ? '<div class="card" style="padding:6px 8px">' + shopTreeHtml(buildShopTree(shown)) + '</div>'
+            : '<div class="empty-block"><span class="big">🛍️</span>' +
+                (shopFilter === 'done' ? '아직 구매 완료한 살 것이 없어요.<br>산 것은 체크해 두면 여기 모여요.'
+                  : shopFilter === 'todo' ? '살 것이 다 끝났어요! 🎉<br>새로 살 것을 추가해 보세요.'
+                  : '이 갈래에는 담긴 살 것이 없어요.') +
+              '</div>')
+        : '<div class="empty-block"><span class="big">🛍️</span>' +
+            '아직 살 것 리스트가 비어 있어요.<br>' +
+            '여행 가서 살 것을 지역과 매장별로 담아 두면<br>현지에서 바로 꺼내 볼 수 있어요.' +
+            '<div class="shop-hint">' + esc(SHOP_EXAMPLES) + '</div>' +
+            '<button class="btn-primary" type="button" data-shop-add="1">+ 첫 살 것 담기</button>' +
+          '</div>');
+  }
+
+  /* ── 편집기 (추가 · 수정 · 삭제) ─────────────────────────── */
+  function openShopEditor(item) {
+    var it = item || null;
+    var root = $('#modal-root');
+    if (!root) return;
+    shopScopeState = it ? shopScopeKey(it, it.scope) : (shopScope === 'all' ? 'kr' : shopScope);
+    var countries = knownShopValues('country');
+    var cities = knownShopValues('city');
+    var shops = knownShopValues('shop');
+    ['일본', '프랑스', '대한민국', '태국', '베트남'].forEach(function (v) { if (countries.indexOf(v) < 0) countries.push(v); });
+    ['돈키호테', '드럭스토어', '약국', '마트', '편의점', '창억떡'].forEach(function (v) { if (shops.indexOf(v) < 0) shops.push(v); });
+
+    root.innerHTML =
+      '<div class="modal" id="shop-modal"><div class="modal-panel">' +
+        '<div class="modal-head">' +
+          '<button class="link" type="button" data-sh="cancel">취소</button>' +
+          '<h2>' + (it ? '살 것 수정' : '살 것 추가') + '</h2>' +
+          '<button class="save" type="button" data-sh="save">저장</button>' +
+        '</div>' +
+        '<div class="modal-body">' +
+          '<div class="field"><span class="field-label">어디서 사나요</span>' +
+            '<div class="shop-scope-seg" role="tablist" aria-label="국내 해외">' +
+              '<button class="mode-chip' + (shopScopeState === 'kr' ? ' active' : '') + '" type="button" role="tab" data-shscope="kr" aria-selected="' + (shopScopeState === 'kr') + '">' + SHOP_TOPS[0].label + '</button>' +
+              '<button class="mode-chip' + (shopScopeState === 'intl' ? ' active' : '') + '" type="button" role="tab" data-shscope="intl" aria-selected="' + (shopScopeState === 'intl') + '">' + SHOP_TOPS[1].label + '</button>' +
+            '</div></div>' +
+          '<div class="shop-form-row">' +
+            '<div class="field"><label for="sh-country">나라·시/도</label>' +
+              '<input class="input" id="sh-country" type="text" list="dl-sh-country" placeholder="일본 · 광주" ' +
+                'value="' + esc(it ? it.country : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
+            '<div class="field"><label for="sh-city">도시·동네 <span class="field-opt">선택</span></label>' +
+              '<input class="input" id="sh-city" type="text" list="dl-sh-city" placeholder="도쿄 · 시부야" ' +
+                'value="' + esc(it ? it.city : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
+          '</div>' +          '<div class="field"><label for="sh-shop">매장·사는 곳 <span class="field-opt">선택</span></label>' +
+            '<input class="input" id="sh-shop" type="text" list="dl-sh-shop" placeholder="돈키호테 · 드럭스토어 · 약국" ' +
+              'value="' + esc(it ? it.shop : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
+          '<div class="field"><label for="sh-name">품목명</label>' +
+            '<input class="input" id="sh-name" type="text" placeholder="예: 시세이도 립밤 · 창억떡" ' +
+              'value="' + esc(it ? it.name : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
+          '<div class="shop-form-row compact">' +
+            '<div class="field"><label for="sh-qty">수량 <span class="field-opt">선택</span></label>' +
+              '<input class="input" id="sh-qty" type="text" placeholder="2개" ' +
+                'value="' + esc(it ? it.qty : '') + '" enterkeyhint="next"></div>' +
+            '<div class="field"><label for="sh-link">참고 링크 <span class="field-opt">선택</span></label>' +
+              '<input class="input" id="sh-link" type="url" inputmode="url" placeholder="릴스 · 쇼츠 · X 링크" ' +
+                'value="' + esc(it ? it.link : '') + '" autocapitalize="off" spellcheck="false" enterkeyhint="done"></div>' +
+          '</div>' +
+          '<div class="field"><label for="sh-memo">메모 <span class="field-opt">선택</span></label>' +
+            '<textarea class="textarea" id="sh-memo" placeholder="색상 · 사이즈 · 사 둘 곳 메모">' + esc(it ? it.memo : '') + '</textarea></div>' +
+          (it ? '<button class="link-btn" type="button" data-sh="del" style="color:#A3342A">이 살 것 삭제</button>' : '') +
+        '</div>' +
+        shopDatalist('dl-sh-country', countries) +
+        shopDatalist('dl-sh-city', cities) +
+        shopDatalist('dl-sh-shop', shops) +
+      '</div></div>';
+
+    var modal = $('#shop-modal');
+    if (!modal) return;
+    var nameInput = $('#sh-name');
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { modal.remove(); return; }
+      var seg = ev.target.closest('[data-shscope]');
+      if (seg) {
+        shopScopeState = seg.getAttribute('data-shscope') === 'intl' ? 'intl' : 'kr';
+        $$('[data-shscope]', modal).forEach(function (b) {
+          var on = b === seg;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        return;
+      }
+      var btn = ev.target.closest('[data-sh]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-sh');
+      if (act === 'cancel') { modal.remove(); return; }
+      if (act === 'del') {
+        if (it) deleteShopItem(it.id);
+        return;
+      }
+      if (act === 'save') {
+        var fresh = shopItemFromForm(it);
+        if (!fresh) return;
+        if (it) {
+          var list = shopList();
+          for (var i = 0; i < list.length; i++) if (list[i].id === it.id) { list[i] = fresh; break; }
+        } else {
+          shopList().push(fresh);
+        }
+        openShopPath(fresh);
+        saveShop();
+        modal.remove();
+        renderShop();
+        toast(it ? '살 것을 고쳤어요' : '‘' + shortName(fresh.name) + '’' + objParticle(fresh.name) + ' 살 것에 담았어요', 2600);
+      }
+    });
+    if (nameInput) { try { nameInput.focus(); } catch (e) {} }
+  }
+
+  /* 이 품목이 들어간 묶음을 모두 펼쳐 둔다 (담은 뒤 바로 보이게) */
+  function openShopPath(it) {
+    if (!it) return;
+    var path = [SHOP_TOP_LABEL[shopScopeKey(it, it.scope)]];
+    if (it.country) path.push(it.country);
+    if (it.city) path.push(it.city);
+    if (it.shop) path.push(it.shop);
+    for (var d = 1; d <= path.length; d++) shopOpen[regionKey(path.slice(0, d))] = 1;
+  }
+
+  function deleteShopItem(id) {
+    var it = findShopItem(id);
+    if (!it) { var m = $('#shop-modal'); if (m) m.remove(); return; }
+    confirmDialog('이 살 것을 지울까요?', esc(it.name) + '을(를) 리스트에서 지웁니다.', '삭제', function () {
+      state.shopping = shopList().filter(function (x) { return x.id !== id; });
+      if (it.srcId) {
+        var dis = shopDismissList();
+        if (dis.indexOf(it.srcId) < 0) dis.push(it.srcId);   // 비서가 넣어 둔 살 것 — 다시 들어오지 않게
+      }
+      var m = $('#shop-modal');
+      if (m) m.remove();
+      saveShop();
+      renderShop();
+      toast('살 것을 지웠어요');
+    }, true);
+  }
+
+  /* 체크 — 구매 완료 / 아직 */
+  function toggleShopDone(id) {
+    var it = findShopItem(id);
+    if (!it) return false;
+    it.done = !it.done;
+    it.updatedAt = Date.now();
+    saveShop();
+    renderShop();
+    toast(it.done ? '‘' + shortName(it.name) + '’ 샀어요 · 구매 완료에 담았어요' : '‘' + shortName(it.name) + '’ 다시 살 것에 담았어요', 2000);
+    return it.done;
+  }
+
+  function toggleShopNode(btn) {
+    if (!btn) return false;
+    var key = btn.getAttribute('data-shop-node') || '';
+    var open = btn.getAttribute('aria-expanded') !== 'true';
+    shopOpen[key] = open ? 1 : 0;
+    btn.setAttribute('aria-expanded', String(open));
+    var caret = btn.querySelector('.st-caret');
+    if (caret) caret.classList.toggle('open', open);
+    var li = btn.parentNode;
+    if (li) {
+      $$('.shop-items, .shop-children', li).forEach(function (el) { el.hidden = !open; });
+    }
+    return open;
+  }
+
+  /* ============================================================
      10. 설정
      ============================================================ */
   function storageBytes() {
@@ -3702,7 +4214,7 @@
       '<div class="card"><h3>백업 · 데이터</h3>' +
         '<button class="row-item" type="button" data-s="export">' +
           '<span><span class="r-label">백업 내보내기</span>' +
-          '<span class="r-sub">장소·여행·경계를 JSON 파일로</span></span>' +
+          '<span class="r-sub">장소·여행·살 것·경계를 JSON 파일로</span></span>' +
           '<span class="r-value">JSON</span></button>' +
         '<button class="row-item" type="button" data-s="import">' +
           '<span><span class="r-label">백업 가져오기</span>' +
@@ -3710,7 +4222,8 @@
           '<span class="r-value">불러오기</span></button>' +
         '<div class="row-item"><span><span class="r-label">지금 담긴 것</span>' +
           '<span class="r-sub">장소 ' + state.places.length + '곳 (다녀온 ' + visited + ') · 여행 ' +
-          state.trips.length + '개 · 경계 ' + bCount + '개 · 약 ' + kb + 'KB</span></span></div>' +
+          state.trips.length + '개 · 살 것 ' + shopList().length + '개 (남은 ' +
+          shopList().filter(function (i) { return !i.done; }).length + ') · 경계 ' + bCount + '개 · 약 ' + kb + 'KB</span></span></div>' +
         (bak
           ? '<button class="row-item" type="button" data-s="restore-bak">' +
               '<span><span class="r-label">동기화 전 기록</span>' +
@@ -3746,7 +4259,7 @@
         '<p class="sub" style="margin-top:8px">' +
           '지도 · 검색: © OpenStreetMap contributors, Nominatim<br>' +
           '타일: © OpenStreetMap<br>' +
-          '클라우드 자동 저장을 켜면 장소·여행·경계가 내 GitHub 비공개 Gist에 함께 보관됩니다.' +
+          '클라우드 자동 저장을 켜면 장소·여행·살 것·경계가 내 GitHub 비공개 Gist에 함께 보관됩니다.' +
         '</p></div>' +
 
       '<div class="card" style="border-color:rgba(180,50,40,.18)">' +
@@ -3853,6 +4366,9 @@
           state.places = st.places || [];
           state.trips = st.trips || [];
           state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, st.settings || {});
+          // 살 것 — 예전 백업(장소·여행만)을 가져올 때는 지금 살 것을 지우지 않는다
+          if (Array.isArray(st.shopping)) state.shopping = st.shopping;
+          if (Array.isArray(st.shopDismissed)) state.shopDismissed = st.shopDismissed;
           if (data.boundaries && typeof data.boundaries === 'object') {
             Object.keys(data.boundaries).forEach(function (id) {
               var entry = data.boundaries[id];
@@ -3871,6 +4387,7 @@
           renderFilters();
           renderMap({ fit: true });
           renderTrip();
+          renderShop();
           renderSettings();
           toast('백업을 가져왔어요');
         }, false);
@@ -3900,8 +4417,8 @@
 
   function resetAll() {
     confirmDialog('모든 데이터를 삭제할까요?',
-      '장소 ' + state.places.length + '곳과 여행 ' + state.trips.length +
-      '개가 사라지고 되돌릴 수 없어요.<br>먼저 백업을 내보내는 걸 권해요.',
+      '장소 ' + state.places.length + '곳 · 여행 ' + state.trips.length +
+      '개 · 살 것 ' + shopList().length + '개가 사라지고 되돌릴 수 없어요.<br>먼저 백업을 내보내는 걸 권해요.',
       '모두 삭제', function () {
         try {
           var keys = [];
@@ -3911,11 +4428,11 @@
           }
           keys.forEach(function (k) { lsDel(k); });
         } catch (e) {}
-        state = { version: 1, places: [], trips: [], dismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
+        state = { version: 1, places: [], trips: [], shopping: [], dismissed: [], shopDismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
         bmeta = {}; bindex = {}; geomCache = {};
         saveState();
         renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
-        renderTrip(); renderSettings();
+        renderTrip(); renderShop(); renderSettings();
         toast('모두 삭제했어요');
       }, true);
   }
@@ -4137,7 +4654,7 @@
   }
 
   function localEmpty() {
-    return !state.places.length && !state.trips.length && !Object.keys(bmeta).length;
+    return !state.places.length && !state.trips.length && !shopList().length && !Object.keys(bmeta).length;
   }
 
   /* 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각 */
@@ -4188,6 +4705,7 @@
     try { renderSheet(); } catch (e) {}
     try { renderMap({ fit: true }); } catch (e) {}
     try { renderTrip(); } catch (e) {}
+    try { renderShop(); } catch (e) {}
     try { renderSettings(); } catch (e) {}
     try { updateCloudChip(); } catch (e) {}
   }
@@ -4202,6 +4720,9 @@
       state.places = st.places;
       state.trips = Array.isArray(st.trips) ? st.trips : [];
       state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, st.settings || {});
+      // 살 것 — 예전 기록(장소·여행만 있음)을 불러올 때는 지금 살 것을 지우지 않는다
+      state.shopping = Array.isArray(st.shopping) ? st.shopping : state.shopping;
+      state.shopDismissed = Array.isArray(st.shopDismissed) ? st.shopDismissed : state.shopDismissed;
 
       Object.keys(bmeta).forEach(function (id) { lsDel(K_BND + id); });
       bmeta = {}; geomCache = {}; bindex = {};
@@ -4845,6 +5366,126 @@
   }
 
   /* ============================================================
+     11.6 비서가 넣어 둔 살 것 (shopping.json 자동 동기화)
+     ------------------------------------------------------------
+     · 저장소 루트의 shopping.json 하나를 받아 이 기기 살 것에 조용히 합친다
+     · 이미 담긴 것(id, 또는 같은 품목명 + 매장 + 지역)은 겹쳐 담지 않는다
+     · 지유가 지운 것은 다시 넣지 않는다 (state.shopDismissed)
+     · 지유가 직접 적거나 고친 것은 비서 쪽 내용으로 덮지 않는다 (serverOwned = false)
+     ============================================================ */
+  var SERVER_SHOPPING_URL = 'shopping.json';
+  var SERVER_SHOPPING_MAX = 300;      // 한 번에 받아들이는 최대 개수
+  var SERVER_SHOP_GAP = 15000;        // 화면을 오갈 때 이 간격 안에서는 다시 받지 않는다
+  var shopSyncAt = 0;
+  var shopSyncBusy = null;
+
+  /* 같은 살 것인지 (id → 품목명 + 매장/지역) */
+  function findShopTwin(fresh, srcId) {
+    var list = shopList();
+    var n = normName(fresh.name);
+    for (var i = 0; i < list.length; i++) {
+      var q = list[i];
+      if (srcId && q.srcId === srcId) return q;
+      if (!n || normName(q.name) !== n) continue;
+      if (normName(q.shop) !== normName(fresh.shop)) continue;
+      if (normName(q.city) !== normName(fresh.city)) continue;
+      if (normName(q.country) !== normName(fresh.country)) continue;
+      return q;
+    }
+    return null;
+  }
+
+  /* 비서가 고쳐 둔 내용을 이미 담긴 것에 반영 (지유가 직접 손댄 것은 건드리지 않는다) */
+  function applyShopFields(dst, fresh) {
+    var before = SHOP_FIELDS.map(function (k) { return dst[k] || ''; }).concat([!!dst.done, dst.scope]).join('\u001f');
+    SHOP_FIELDS.forEach(function (k) { if (fresh[k]) dst[k] = fresh[k]; });
+    if (fresh.done !== dst.done) dst.done = fresh.done;
+    if (fresh.scope !== dst.scope) dst.scope = fresh.scope;
+    var after = SHOP_FIELDS.map(function (k) { return dst[k] || ''; }).concat([!!dst.done, dst.scope]).join('\u001f');
+    if (before === after) return false;
+    dst.updatedAt = Date.now();
+    return true;
+  }
+
+  function mergeServerShopping(list) {
+    var dis = shopDismissList();
+    var now = Date.now(), added = [], changed = [];
+    (list || []).forEach(function (raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      var srcId = txt(raw.id, 64);
+      if (srcId && dis.indexOf(srcId) >= 0) return;        // 지유가 지운 살 것
+      var fresh = cleanShopItem(raw);
+      if (!fresh) return;
+      var twin = findShopTwin(fresh, srcId);
+      if (twin) {
+        if (srcId && twin.srcId !== srcId) twin.srcId = srcId;
+        if (twin.serverOwned !== false && applyShopFields(twin, fresh)) changed.push(twin);
+        return;
+      }
+      fresh.id = uid('s');
+      if (srcId) fresh.srcId = srcId;
+      fresh.serverOwned = true;              // 아직 지유가 직접 손대지 않은 살 것
+      fresh.createdAt = now;
+      fresh.updatedAt = now;
+      shopList().push(fresh);
+      added.push(fresh);
+    });
+    return { added: added, changed: changed };
+  }
+
+  /* 저장소의 shopping.json 을 받아 이 기기 살 것에 합친다 (조용히 · 실패해도 그냥 넘어감) */
+  function syncServerShopping(opts) {
+    opts = opts || {};
+    if (!httpFetch) return Promise.resolve(false);
+    if (shopSyncBusy) return shopSyncBusy;
+    if (!opts.force && Date.now() - shopSyncAt < SERVER_SHOP_GAP) return Promise.resolve(false);
+    if (cloudConnected() && (cloudPullBusy || cloudApplying)) {
+      if ((opts.retry || 0) >= 10) return Promise.resolve(false);
+      return sleep(600).then(function () {
+        return syncServerShopping({ force: true, retry: (opts.retry || 0) + 1 });
+      });
+    }
+    shopSyncAt = Date.now();
+    var done = function (v) { shopSyncBusy = null; return v; };
+    var url = SERVER_SHOPPING_URL + '?_t=' + Date.now();
+    try {
+      if (typeof location !== 'undefined' && location.href) url = new URL(url, location.href).href;
+    } catch (e) {}
+    shopSyncBusy = Promise.resolve().then(function () {
+      return httpFetch(url, { cache: 'no-store' });
+    }).then(function (res) {
+      if (!res || !res.ok) return null;
+      return res.json();
+    }).then(function (data) {
+      var list = Array.isArray(data) ? data
+        : (data && Array.isArray(data.shopping) ? data.shopping : null);
+      if (!list || !list.length) return false;
+      var res = mergeServerShopping(list.slice(0, SERVER_SHOPPING_MAX));
+      var grew = res.added.length > 0;
+      if (grew || res.changed.length) {
+        shopFilter = 'all';
+        shopScope = 'all';
+        res.added.concat(res.changed).forEach(openShopPath);
+        saveShop();
+        renderShop();
+      }
+      if (grew) {
+        toast(res.added.length === 1
+          ? '비서가 넣어 둔 살 것 ‘' + shortName(res.added[0].name) + '’' + objParticle(res.added[0].name) + ' 가져왔어요'
+          : '비서가 넣어 둔 살 것 ' + res.added.length + '개를 가져왔어요', 3200);
+      }
+      return grew || res.changed.length > 0;
+    }, function () { return false; })
+      .then(done, done);
+    return shopSyncBusy;
+  }
+
+  function syncServerShoppingLater() {
+    if (!serverSyncReady) return;
+    setTimeout(function () { syncServerShopping(); }, 300);
+  }
+
+  /* ============================================================
      12. 공통 UI (토스트 · 확인창 · 탭)
      ============================================================ */
   var toastTimer = null;
@@ -4897,6 +5538,8 @@
       setTimeout(function () { if (map) map.invalidateSize(); }, 80);
     } else if (name === 'trip') {
       renderTrip();
+    } else if (name === 'shop') {
+      renderShop();
     } else if (name === 'settings') {
       renderSettings();
     }
@@ -5004,6 +5647,28 @@
       });
     }
 
+    var shopScreen = $('#shop-screen');
+    if (shopScreen) {
+      shopScreen.addEventListener('click', function (ev) {
+        if (ev.target.closest('[data-shop-add]')) { openShopEditor(null); return; }
+        var chk = ev.target.closest('[data-shop-check]');
+        if (chk) { toggleShopDone(chk.getAttribute('data-shop-check')); return; }
+        if (ev.target.closest('[data-shop-link]')) return;         // 참고 링크는 새 탭에서 그대로 열린다
+        var openBtn = ev.target.closest('[data-shop-open]');
+        if (openBtn) {
+          var it = findShopItem(openBtn.getAttribute('data-shop-open'));
+          if (it) openShopEditor(it);
+          return;
+        }
+        var node = ev.target.closest('[data-shop-node]');
+        if (node) { toggleShopNode(node); return; }
+        var fch = ev.target.closest('[data-shop-filter]');
+        if (fch) { shopFilter = fch.getAttribute('data-shop-filter'); renderShop(); return; }
+        var sch = ev.target.closest('[data-shop-scope]');
+        if (sch) { shopScope = sch.getAttribute('data-shop-scope'); renderShop(); return; }
+      });
+    }
+
     var setScreen = $('#settings-screen');
     if (setScreen) {
       setScreen.addEventListener('click', function (ev) {
@@ -5036,6 +5701,7 @@
       if (map) setTimeout(function () { map.invalidateSize(); }, 120);
       setTimeout(function () { cloudResume(); }, 300);      // 홈 화면 앱으로 돌아올 때도 최신으로
       syncServerPlacesLater();                             // 비서가 담아 둔 곳도 같이 확인
+      syncServerShoppingLater();                           // 비서가 넣어 둔 살 것도
     });
     window.addEventListener('focus', function () {
       setTimeout(function () { cloudResume(); }, 300);
@@ -5044,6 +5710,7 @@
       if (document.visibilityState === 'visible') {
         setTimeout(function () { cloudResume(); }, 250);
         syncServerPlacesLater();
+        syncServerShoppingLater();
       } else if (cloudConnected() && cloudPending && cloudTimer) {
         // 닫는 중에 디바운스를 기다리다 잃지 않도록 바로 한 번 올린다 (실패하면 다음에 다시)
         clearTimeout(cloudTimer); cloudTimer = null;
@@ -5091,6 +5758,7 @@
     if (lb) lb.setAttribute('aria-pressed', String(!!state.settings.showBoundaries));
 
     renderTrip();
+    renderShop();
     renderSettings();
     registerSW();
 
@@ -5109,15 +5777,20 @@
       // 클라우드 복원 판단이 끝난 뒤에 비서가 담아 둔 곳(places.json)을 합친다
       setTimeout(function () {
         var p = cloudResume();
-        var after = function () { serverSyncReady = true; syncServerPlaces({ force: true }); };
+        var after = function () {
+          serverSyncReady = true;
+          syncServerPlaces({ force: true });
+          syncServerShopping({ force: true });
+        };
         if (p && typeof p.then === 'function') p.then(after, after);
         else setTimeout(after, 1200);
       }, 600);
     } else {
-      // 연결 전에도 앱만 열면 비서가 담아 둔 장소가 들어와 있게
+      // 연결 전에도 앱만 열면 비서가 담아 둔 장소·살 것이 들어와 있게
       setTimeout(function () {
         serverSyncReady = true;
         syncServerPlaces();
+        syncServerShopping();
       }, 300);
     }
 
@@ -5260,6 +5933,38 @@
           gap: SERVER_SYNC_GAP,
           reset: function () { serverSyncAt = 0; serverBndTried = {}; },
           info: function () { return { at: serverSyncAt, busy: !!serverSyncBusy, ready: serverSyncReady }; }
+        },
+        shop: {
+          url: SERVER_SHOPPING_URL,
+          list: shopList,
+          clean: cleanShopItem,
+          normalize: normalizeShopItem,
+          fromForm: shopItemFromForm,
+          merge: mergeServerShopping,
+          sync: syncServerShopping,
+          findTwin: findShopTwin,
+          applyFields: applyShopFields,
+          tree: buildShopTree,
+          html: shopTreeHtml,
+          rowHtml: shopItemRowHtml,
+          scopeKey: shopScopeKey,
+          render: renderShop,
+          open: openShopEditor,
+          toggle: toggleShopDone,
+          toggleNode: toggleShopNode,
+          del: deleteShopItem,
+          save: saveShop,
+          filter: function () { return shopFilter; },
+          setFilter: function (f) { shopFilter = f; },
+          scope: function () { return shopScope; },
+          setScope: function (s) { shopScope = s; },
+          opened: function () {
+            return Object.keys(shopOpen).filter(function (k) { return shopOpen[k]; });
+          },
+          closeAll: function () { shopOpen = {}; },
+          badge: function () { var b = $('#tab-shop-badge'); return b ? b.textContent : null; },
+          examples: SHOP_EXAMPLES,
+          resetSync: function () { shopSyncAt = 0; shopSyncBusy = null; }
         },
         cloud: {
           connect: cloudConnect,          flush: cloudFlush,
