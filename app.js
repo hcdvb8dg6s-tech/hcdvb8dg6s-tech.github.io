@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.10';
+  var APP_VERSION = '1.1.11';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -14,6 +14,7 @@
   var K_BINDEX = 'tm_bindex_v1';   // 좌표(3자리) → 경계 id 빠른 조회
   var K_BND    = 'tm_bnd_v1_';     // 경계 도형 하나씩 (id별 키)
   var K_CLOUD  = 'tm_cloud_v1';    // 클라우드 연결 정보 (토큰·Gist id) — 기기 브라우저에만
+  var K_KAKAO  = 'tm_kakao_v1';    // 카카오 REST API 키 (선택) — 기기 브라우저에만
   var K_MTS    = 'tm_mts_v1';      // 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각
   var K_ABAK   = 'tm_abak_v1';     // 클라우드 기록으로 덮기 직전의 이 기기 기록 (되돌리기) 
 
@@ -692,7 +693,8 @@
     var bits = [];
     var ty = String((r && r.addresstype) || (r && r.type) || '').toLowerCase();
     if (r && r.name && r.name !== main && !ADDRESSY_TYPES[ty] && !/^[0-9-]+$/.test(r.name)) bits.push(r.name);
-    var area = [a.suburb || (p && p.dong), a.city, a.country].filter(Boolean).join(', ');
+    var dong = a.suburb || a.quarter || a.neighbourhood || a.city_district || (p && p.dong) || '';
+    var area = [dong, a.city || a.town || a.village, a.country].filter(Boolean).join(', ');
     if (area) bits.push(area);
     return bits.join(' · ') || (r && r.display) || '';
   }
@@ -718,10 +720,14 @@
     var out = (list || []).map(function (r, i) {
       r.score = houseScore(r, p);
       r.approx = !!p && r.score < 3;
+      // 같은 점수면 주소에 적힌 동네와 같은 구간을 위로
+      r.dongHit = !!(p && p.kind === 'road' && p.dong && resultDong(r) === p.dong);
       r.idx = i;
       return r;
     });
-    out.sort(function (a, b) { return (b.score - a.score) || (a.idx - b.idx); });
+    out.sort(function (a, b) {
+      return (b.score - a.score) || (b.dongHit - a.dongHit) || (a.idx - b.idx);
+    });
     return out;
   }
 
@@ -730,6 +736,136 @@
   function filterByAddress(list, p) {
     if (!p) return list || [];
     return (list || []).filter(function (r) { return houseScore(r, p) >= 1; });
+  }
+
+  /* ── 도로명만 있는 결과(건물번호·상호명 없음) 중복 걷어내기 ───────────
+     OSM에는 도로가 구간(way)별로 쪼개져 있어서, 건물번호를 못 찾으면
+     똑같은 ‘강릉대로’가 8줄씩 뜬다. 그래서
+       · 같은 (도로 + 시·군 + 동) 은 한 줄만
+       · 건물번호를 넣어 찾았는데 그 번지가 없으면 도로 대표 위치 한 줄만
+       · 도로명만 찾았으면 서로 다른 동네 2곳까지만 (동네 이름으로 구분)
+     */
+  var ROAD_TYPES = {};
+  ['road', 'street', 'highway', 'residential', 'tertiary', 'secondary', 'primary',
+   'trunk', 'motorway', 'service', 'unclassified', 'living_street', 'pedestrian',
+   'footway', 'path', 'track', 'cycleway', 'busway', 'bus_stop', 'platform'
+  ].forEach(function (t) { ROAD_TYPES[t] = 1; });
+
+  function resultDong(r) {
+    var a = (r && r.addr) || {};
+    return a.suburb || a.quarter || a.neighbourhood || a.city_district || '';
+  }
+
+  /* 건물번호도 없고 상호명도 없이 도로 이름만 있는 결과인가 */
+  function isRoadOnlyResult(r) {
+    if (!r) return false;
+    var a = r.addr || {};
+    if (a.house_number) return false;
+    if (resultNameFor(r)) return false;                 // 가게·건물 이름이 있으면 그대로 둔다
+    var ty = String(r.addresstype || r.type || '').toLowerCase();
+    if (ROAD_TYPES[ty]) return true;
+    return !!(a.road && (!r.name || r.name === a.road));
+  }
+
+  /* 같은 도로의 구간 여러 개 → 중복은 걷어내고, 남길 한두 개는
+     도로의 가운데(중앙값 위치)에 가까운 구간을 고른다.
+     Nominatim이 주는 순서는 도로 끝단이 먼저 오는 때가 많아 2km 넘게 벗어나기 때문. */
+  function collapseRoadResults(list, p) {
+    var wantNum = !!(p && p.num);
+    var groups = {};
+    var order = [];
+    (list || []).forEach(function (r) {
+      if (!r || !isRoadOnlyResult(r)) return;
+      var a = r.addr || {};
+      var road = a.road || r.name || '';
+      var key = road + '|' + (a.city || r.city || '') + '|' + (a.country_code || r.cc || '');
+      if (!groups[key]) { groups[key] = []; order.push(key); }
+      groups[key].push(r);
+    });
+
+    function median(vals) {
+      var v = vals.slice().sort(function (x, y) { return x - y; });
+      if (!v.length) return 0;
+      var m = Math.floor(v.length / 2);
+      return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+    }
+
+    var picked = {};
+    order.forEach(function (key) {
+      var rows = groups[key];
+      var mlat = median(rows.map(function (r) { return +r.lat; }));
+      var mlon = median(rows.map(function (r) { return +r.lon; }));
+      var near = rows.slice().sort(function (a, b) {
+        var da = Math.pow(+a.lat - mlat, 2) + Math.pow(+a.lon - mlon, 2);
+        var db = Math.pow(+b.lat - mlat, 2) + Math.pow(+b.lon - mlon, 2);
+        return da - db;
+      });
+      var keep = [], dongs = {};
+      var cap = wantNum ? 1 : 2;
+      near.forEach(function (r) {
+        if (keep.length >= cap) return;
+        var dong = resultDong(r);
+        if (dongs[dong]) return;                           // 같은 동네 중복 구간
+        dongs[dong] = 1;
+        r.roadOnly = true;
+        if (wantNum) r.wantNum = p.num;
+        keep.push(r);
+      });
+      picked[key] = keep;
+    });
+
+    var out = [], used = {};
+    (list || []).forEach(function (r) {
+      if (!r) return;
+      if (!isRoadOnlyResult(r)) { out.push(r); return; }
+      var a = r.addr || {};
+      var road = a.road || r.name || '';
+      var key = road + '|' + (a.city || r.city || '') + '|' + (a.country_code || r.cc || '');
+      if (used[key]) return;
+      used[key] = 1;
+      picked[key].forEach(function (k) { out.push(k); });
+    });
+    return out;
+  }
+
+  /* 화면에 똑같이 보이는 줄은 하나만 */
+  function dedupeRows(list) {
+    var out = [], seen = {};
+    (list || []).forEach(function (r) {
+      if (!r) return;
+      var k = (r.name || '') + '|' + (r.display || '') + '|' +
+        (+r.lat).toFixed(4) + ',' + (+r.lon).toFixed(4);
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(r);
+    });
+    return out;
+  }
+
+  function finalizeRows(list, p) {
+    return dedupeRows(collapseRoadResults(list || [], p));
+  }
+
+  /* ── 상호명 비슷한 정도 (Photon 이름 검색용) ────────────────── */
+  var RE_HANGUL = /[가-힣]/;
+  function normName(s) {
+    return String(s == null ? '' : s).toLowerCase()
+      .replace(/[\s()\[\]{}'"`·ㆍ.,\-_&+\/]/g, '');
+  }
+  function nameMatchScore(q, name, cityText) {
+    var Q = normName(q), N = normName(name);
+    if (!Q || !N) return 0;
+    if (N === Q) return 4;
+    if (N.indexOf(Q) >= 0 || Q.indexOf(N) >= 0) return 3;
+    var hit = 0;
+    String(q).split(/\s+/).forEach(function (t) {
+      t = normName(t);
+      if (t.length < 2) return;
+      if (cityText && cityText.indexOf(t) >= 0) return;   // 지명은 이름 비교에서 뺀다
+      if (N.indexOf(t) >= 0) hit++;
+    });
+    if (hit) return 2;
+    return 0;
   }
 
   /* 지번 주소는 OSM에 거의 없어서, 같은 번지대가 아니면 동네 경계 결과만 남긴다
@@ -834,15 +970,258 @@
     return out;
   }
 
+  /* 상호명 검색: Nominatim이 못 찾으면 Photon(OSM 색인)에 이름으로 물어보되,
+     이름이 정말 비슷한 것만 남긴다 (‘교동반점’ 찾을 때 엉뚱한 치킨집이
+    다섯 개 뜨는 것을 막음) */
+  function photonNameSearch(q) {
+    var hangul = RE_HANGUL.test(q);
+    return photonSearch(q).then(function (list) {
+      var scored = [];
+      (list || []).forEach(function (r) {
+        if (hangul && r.cc && r.cc !== 'kr') return;         // 한글 검색 → 한국 결과만
+        var cityText = normName(((r.addr && r.addr.city) || '') + ((r.addr && r.addr.suburb) || ''));
+        var s = nameMatchScore(q, r.name, cityText);
+        if (!s) return;
+        var geoHit = 0;
+        String(q).split(/\s+/).forEach(function (t) {
+          t = normName(t);
+          if (t.length >= 2 && cityText && cityText.indexOf(t) >= 0) geoHit = 1;
+        });
+        r.nameScore = s + geoHit;
+        r.score = 3;                                         // 이름으로 찾은 곳 → 이름 칸을 써도 됨
+        r.approx = false;
+        scored.push(r);
+      });
+      scored.sort(function (a, b) { return (b.nameScore - a.nameScore) || (a.idx - b.idx); });
+      return scored.slice(0, 5);
+    }, function () { return []; });
+  }
+
+  /* ============================================================
+     3-c. 카카오 로컬 API (선택 — 설정에 REST 키를 넣었을 때만)
+     무료 OSM에 없는 지방 건물번호·가게까지 정확히 찾는다.
+     키는 기기 localStorage에만 있고 저장소에는 올리지 않는다.
+     ============================================================ */
+  var KAKAO = 'https://dapi.kakao.com';
+  var kakao = { key: '', err: '' };
+
+  function loadKakao() {
+    var k = '';
+    try { k = localStorage.getItem(K_KAKAO) || ''; } catch (e) { k = ''; }
+    kakao.key = String(k).trim();
+    return kakao.key;
+  }
+
+  function saveKakao(key) {
+    var k = String(key == null ? '' : key).trim();
+    kakao.key = k;
+    kakao.err = '';
+    try {
+      if (k) localStorage.setItem(K_KAKAO, k);
+      else localStorage.removeItem(K_KAKAO);
+    } catch (e) {}
+    return k;
+  }
+
+  function kakaoKeyLooksValid(k) {
+    return /^[0-9a-zA-Z]{20,}$/.test(String(k || '').trim());
+  }
+
+  function kakaoConnected() { return !!kakao.key; }
+
+  function kakaoRequest(path, params) {
+    var url = KAKAO + path + '?' + queryString(params);
+    return httpFetch(url, {
+      headers: { Authorization: 'KakaoAK ' + kakao.key, Accept: 'application/json' }
+    }).then(function (res) {
+      if (res.ok) return res.json();
+      if (res.status === 401 || res.status === 403) {
+        kakao.err = 'key';
+        throw new Error('kakao_key');
+      }
+      throw new Error('http_' + res.status);
+    });
+  }
+
+  /* ‘강원 강릉시 강릉대로 205’ 같은 도로명주소 문자열 → { road, num, city, dong, state } */
+  function splitRoadAddress(s) {
+    var out = { road: '', num: '', city: '', dong: '', state: '' };
+    var parts = String(s == null ? '' : s).trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return out;
+    var i = parts.length - 1;
+    if (RE_NUM.test(parts[i])) { out.num = numKey(parts[i]); i--; }
+    if (i >= 0 && RE_ROAD.test(parts[i])) { out.road = parts[i]; i--; }
+    var rest = parts.slice(0, i + 1);
+    rest.forEach(function (t) {
+      if (RE_DONG.test(t)) { if (!out.dong) out.dong = t; return; }
+      if (t.length >= 2 && /(?:구|군|시)$/.test(t) && !isSido(t)) { out.city = t; return; }
+      if (isSido(t) && !out.state) out.state = t;
+    });
+    if (!out.city && rest.length) out.city = rest[rest.length - 1];
+    return out;
+  }
+
+  var KAKAO_GROUP_TYPE = {
+    FD6: '음식점', CE7: '카페', FD5: '빵집', MT1: '마트', CS2: '편의점',
+    AD5: '숙박', AT4: '관광명소', CT1: '문화시설', SW8: '지하철역', BK9: '은행', HP8: '병원'
+  };
+
+  function kakaoAddrResult(d) {
+    if (!d) return null;
+    var x = +d.x, y = +d.y;
+    if (!isFinite(x) || !isFinite(y)) return null;
+    var road = d.road_address || {};
+    var jibun = d.address || {};
+    var addr = {
+      country: '대한민국', country_code: 'kr'
+    };
+    if (road.road_name) addr.road = road.road_name;
+    if (road.main_building_no) {
+      addr.house_number = numKey(road.main_building_no) +
+        (road.sub_building_no ? '-' + numKey(road.sub_building_no) : '');
+    }
+    var dong = jibun.region_3depth_name || '';
+    if (dong) addr.suburb = dong;
+    if (jibun.region_2depth_name || road.region_2depth_name) {
+      addr.city = jibun.region_2depth_name || road.region_2depth_name;
+    }
+    var state = jibun.region_1depth_name || road.region_1depth_name || '';
+    if (state) addr.state = state;
+    var main = addr.road || d.address_name || '';
+    var display = [addr.road, addr.house_number].filter(Boolean).join(' ') || d.address_name || '';
+    display = [display, dong, addr.city, '대한민국'].filter(Boolean).join(', ');
+    return {
+      osm: 'k' + (d.address_name || '') + (addr.house_number || ''),
+      name: main,
+      display: display,
+      lat: y, lon: x,
+      type: 'address', addresstype: 'address',
+      addr: addr, geom: null,
+      country: '대한민국', cc: 'kr',
+      city: addr.city || '',
+      area: 0, score: 3, approx: false,
+      src: 'kakao'
+    };
+  }
+
+  function kakaoPlaceResult(d) {
+    if (!d) return null;
+    var x = +d.x, y = +d.y;
+    if (!isFinite(x) || !isFinite(y)) return null;
+    var name = String(d.place_name || '').trim();
+    if (!name) return null;
+    var road = splitRoadAddress(d.road_address_name);
+    var jibun = splitRoadAddress(d.address_name);
+    var addr = { country: '대한민국', country_code: 'kr' };
+    if (road.road) addr.road = road.road;
+    if (road.num) addr.house_number = road.num;
+    var dong = jibun.dong || '';
+    if (dong) addr.suburb = dong;
+    if (road.city || jibun.city) addr.city = road.city || jibun.city;
+    if (road.state || jibun.state) addr.state = road.state || jibun.state;
+    var roadText = [addr.road, addr.house_number].filter(Boolean).join(' ') || String(d.address_name || '');
+    var display = [roadText, dong, addr.city, '대한민국'].filter(Boolean).join(', ');
+    return {
+      osm: 'kp' + (d.id || name),
+      name: name,
+      display: display,
+      lat: y, lon: x,
+      type: 'place', addresstype: 'poi',
+      addr: addr, geom: null,
+      country: '대한민국', cc: 'kr',
+      city: addr.city || '',
+      area: 0, score: 3, approx: false,
+      src: 'kakao',
+      phone: d.phone || '',
+      placeUrl: d.place_url || '',
+      category: KAKAO_GROUP_TYPE[d.category_group_code] || ''
+    };
+  }
+
+  function kakaoSearch(text, p) {
+    var clean = (p && p.clean) || text;
+    var out = [];
+
+    function keyword() {
+      return kakaoRequest('/v2/local/search/keyword.json', {
+        query: clean || text, size: 8, page: 1
+      }).then(function (d) {
+        ((d && d.documents) || []).forEach(function (doc) {
+          var r = kakaoPlaceResult(doc);
+          if (r) out.push(r);
+        });
+      });
+    }
+
+    function address() {
+      return kakaoRequest('/v2/local/search/address.json', {
+        query: clean || text, size: 5, analyze_type: 'similar'
+      }).then(function (d) {
+        var rows = [];
+        ((d && d.documents) || []).forEach(function (doc) {
+          var r = kakaoAddrResult(doc);
+          if (r) rows.push(r);
+        });
+        rows.reverse().forEach(function (r) { out.unshift(r); });   // 주소 결과를 앞에
+      });
+    }
+
+    // 주소로 보이면 주소 검색 먼저 → 가게 이름 검색. 한쪽이 실패해도 다른 쪽은 시도한다.
+    function run(fn) {
+      return fn().then(function () { return true; }, function () { return false; });
+    }
+    var order = (p && p.num) ? [address, keyword] : [keyword, address];
+
+    return run(order[0]).then(function () { return run(order[1]); }).then(function () {
+      var list = finalizeRows(mergeResults(out, []), p);
+      // 주소로 찾은 결과 중 요청한 번지가 정확히 있으면 그것을 맨 앞에, 가게 결과는 뒤에
+      if (p && p.num) {
+        var want = numKey(p.num);
+        var exact = list.filter(function (r) {
+          return r.addresstype === 'address' && numKey(r.addr.house_number) === want;
+        });
+        if (exact.length) {
+          return exact.concat(list.filter(function (r) { return exact.indexOf(r) < 0; }));
+        }
+      }
+      return list;
+    });
+  }
+
   /* 주소 검색: 여러 단계로 물어보고 가장 잘 맞는 결과를 돌려준다.
-     stale()이 true가 되면(다른 검색을 시작함) 남은 요청을 멈춘다. */
+     stale()이 true가 되면(다른 검색을 시작함) 남은 요청을 멈춘다.
+     카카오 키를 넣어 두었으면 카카오를 먼저 보고, 없으면 무료 지도로 다시 찾는다. */
   function searchPlaces(q, stale) {
     var text = String(q == null ? '' : q).trim();
     var p = parseKoreanAddress(text);
     var isStale = function () { return !!(stale && stale()); };
 
+    function osm() {
+      if (isStale()) return Promise.resolve([]);
+      return osmSearch(text, p, isStale);
+    }
+
+    if (!kakaoConnected()) return osm();
+    return kakaoSearch(text, p).then(function (list) {
+      if (isStale()) return [];
+      if (list && list.length) return list;
+      return osm();
+    }, function () {
+      if (isStale()) return [];
+      return osm();
+    });
+  }
+
+  /* 무료 공개 지도(OSM: Nominatim + Photon)로 찾기 */
+  function osmSearch(text, p, isStale) {
     if (!p) {
-      return nomSearch(text).then(function (list) { return rankResults(list, null); });
+      return nomSearch(text).then(function (list) {
+        var ranked = finalizeRows(rankResults(list, null), null);
+        if (ranked.length) return ranked;
+        return photonNameSearch(text).then(function (plist) {
+          return dedupeRows(plist || []);
+        });
+      });
     }
 
     var best = null;        // 첫 번째로 나온 결과 (도로 수준일 수 있음)
@@ -867,7 +1246,8 @@
 
     function finish(list) {
       var out = filterByAddress(list, p);
-      return p.kind === 'jibun' ? jibunArea(out, p) : out;
+      out = p.kind === 'jibun' ? jibunArea(out, p) : out;
+      return finalizeRows(out, p);
     }
 
     function structured() {
@@ -883,7 +1263,7 @@
 
     return step(0).then(function () {
       if (isStale()) return [];
-      if (precise) return precise;
+      if (precise) return finalizeRows(precise, p);
       return photonSearch(p.core || p.clean).then(function (plist) {
         if (isStale()) return [];
         var mine = filterByAddress(rankResults(plist, p), p);
@@ -1669,6 +2049,10 @@
           (pj && pj.kind === 'jibun'
             ? '<br>지번 주소는 지도에 없는 경우가 많아요. 도로명 주소로 찾아보세요.'
             : '') +
+          (!pj
+            ? '<br>가게 이름은 무료 지도에 아직 없는 때가 많아요. 도로명 주소로 찾아보세요.' +
+              (kakaoConnected() ? '' : '<br>설정에서 ‘한국 가게·주소 정확 검색’ 키를 넣으면 번지·가게까지 정확히 찾아요.')
+            : '') +
           '</div>';
         return;
       }
@@ -1678,13 +2062,15 @@
           main = addressLine(r, pp);
           sub = addressSub(r, pp, main);
         }
+        if (r.roadOnly) {                // 건물번호·상호명 없이 도로만 찾은 줄
+          sub = (sub ? sub + ' · ' : '') +
+            (r.wantNum ? '도로 대표 위치 · ' + esc(r.wantNum) + '번지 정보 없음' : '도로 대표 위치');
+        }
         return '<button class="result" type="button" data-res="' + i + '">' +
           '<span class="result-pin">' + (r.geom ? '🗺️' : '📍') + '</span>' +
           '<span class="result-main"><span class="result-name">' + esc(main) + '</span>' +
           '<span class="result-sub">' + esc(sub) + '</span></span></button>';
-      }).join('') + (list[0] && list[0].approx
-        ? '<div class="results-note">건물번호까지는 찾지 못해 도로·동네 위치로 잡았어요. 핀이 맞는지 한 번 봐 주세요.</div>'
-        : '');
+      }).join('') + resultNoteHtml(pp, list[0]);
     }, function () {
       if (seq !== searchSeq || !box) return;
       box.innerHTML = '<div class="results-note">지도 검색 서버가 응답하지 않아요.<br>' +
@@ -1692,13 +2078,29 @@
     });
   }
 
-  /* 주소일 뿐인 결과(도로·행정동·번지 숫자)는 가게 이름으로 쓰지 않는다 */
-  var ADDRESSY_TYPES = {};
+  /* 결과 아래 한 줄 안내 — 왜 한 줄만 떴고 핀이 정확하지 않은지 */
+  function resultNoteHtml(p, top) {
+    var note = '';
+    if (top && top.roadOnly && top.wantNum) {
+      note = '건물번호(' + esc(top.wantNum) + ')가 무료 지도에 아직 없어 도로 대표 위치로 잡았어요 · ' +
+        '핀을 살짝 옮기거나 지도에서 직접 찍어 주세요' +
+        (kakaoConnected() || top.src === 'kakao' ? ''
+          : '<br>설정에서 ‘한국 가게·주소 정확 검색’ 키를 넣으면 번지까지 정확히 잡혀요.');
+    } else if (top && top.approx) {
+      note = '건물번호까지는 찾지 못해 도로·동네 위치로 잡았어요. 핀이 맞는지 한 번 봐 주세요.';
+    }
+    if (kakaoConnected() && kakao.err === 'key') {
+      note += (note ? '<br>' : '') + '카카오 키가 맞지 않아 무료 지도로 찾았어요. 설정에서 키를 다시 확인해 주세요.';
+    }
+    return note ? '<div class="results-note">' + note + '</div>' : '';
+  }
+
+  /* 주소일 뿐인 결과(도로·행정동·번지 숫자)는 가게 이름으로 쓰지 않는다 */  var ADDRESSY_TYPES = {};
   ['road', 'street', 'highway', 'tertiary', 'secondary', 'primary', 'service',
    'residential', 'footway', 'path', 'pedestrian', 'unclassified', 'living_street',
    'track', 'administrative', 'boundary', 'locality', 'place', 'neighbourhood',
    'suburb', 'quarter', 'city', 'town', 'village', 'hamlet', 'county', 'state',
-   'province', 'region', 'postcode', 'yes'].forEach(function (t) { ADDRESSY_TYPES[t] = 1; });
+   'province', 'region', 'postcode', 'yes', 'address'].forEach(function (t) { ADDRESSY_TYPES[t] = 1; });
 
   function resultNameFor(r) {
     if (!r) return '';
@@ -1744,7 +2146,11 @@
       // (같은 동네 다른 가게·도로 이름을 가게 이름으로 넣지 않도록)
       var allowFill = !searchParsed || (r.score || 0) >= 3;
       preserveName(nameEl, r, allowFill);
-      if (!nameEl.value.trim()) toast('주소 위치를 잡았어요 · 이름 칸에 가게 이름을 적어 주세요', 2600);
+      if (!nameEl.value.trim()) {
+        toast(r.roadOnly
+          ? '도로 대표 위치를 잡았어요 · 핀을 옮기거나 이름 칸에 가게 이름을 적어 주세요'
+          : '주소 위치를 잡았어요 · 이름 칸에 가게 이름을 적어 주세요', 2600);
+      }
     }
     var box = $('#e-results');
     if (box) box.innerHTML = '';
@@ -2780,6 +3186,8 @@
 
       cloudCardHtml() +
 
+      kakaoCardHtml() +
+
       '<div class="card"><h3>백업 · 데이터</h3>' +
         '<button class="row-item" type="button" data-s="export">' +
           '<span><span class="r-label">백업 내보내기</span>' +
@@ -2852,6 +3260,19 @@
           var b2 = $('#cloud-form .cloud-connect');
           if (b2) { b2.disabled = false; b2.textContent = '연결 및 동기화'; }
         });
+      });
+    }
+
+    var kform = $('#kakao-form');
+    if (kform) {
+      kform.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var inp = $('#kakao-key');
+        var key = saveKakao(inp ? inp.value : '');
+        if (!key) { toast('키를 붙여넣어 주세요'); return; }
+        if (!kakaoKeyLooksValid(key)) { toast('REST API 키 형식이 아니에요 · 다시 확인해 주세요'); return; }
+        renderSettings();
+        toast('카카오 정확 검색을 켰어요 · 이제 지방 가게·번지까지 찾아요');
       });
     }
     updateCloudChip();
@@ -3695,6 +4116,43 @@
       '</div>';
   }
 
+  /* 한국 가게·주소 정확 검색 (선택) — 카카오 REST API 키를 기기에만 저장 */
+  function kakaoCardHtml() {
+    var head = '<div class="card" id="kakao-card"><h3>🇰🇷 한국 가게·주소 정확 검색 <span class="cloud-tag">선택</span></h3>';
+
+    if (!kakaoConnected()) {
+      return head +
+        '<p class="sub">무료 지도(OpenStreetMap)에는 지방 가게·건물번호가 빠져 있는 경우가 많아요. ' +
+        '카카오 지도 데이터를 쓰면 ‘강릉대로 205’ 같은 번지와 동네 가게까지 정확히 찾아요. ' +
+        '키는 이 기기 브라우저에만 저장되고, 저장소에는 올라가지 않아요.</p>' +
+        '<a class="row-item cloud-link" href="https://developers.kakao.com/console/app" target="_blank" rel="noopener">' +
+          '<span><span class="r-label">1. 카카오 개발자센터 열기</span>' +
+          '<span class="r-sub">로그인 → 애플리케이션 추가하기 → 앱 이름은 아무거나</span></span>' +
+          '<span class="r-value">열기 ↗</span></a>' +
+        '<form id="kakao-form" autocomplete="off" novalidate>' +
+          '<label class="cloud-label" for="kakao-key">2. 만든 앱의 ‘REST API 키’ 붙여넣기</label>' +
+          '<input class="input cloud-token" type="password" id="kakao-key" name="kakao-key" ' +
+            'placeholder="REST API 키 (32자리)" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">' +
+          '<button class="btn-primary cloud-connect" type="submit">키 저장하고 켜기</button>' +
+        '</form>' +
+        '<p class="sub cloud-note">넣지 않아도 지금처럼 무료 지도로 찾아요. 개인 사용 정도로는 무료 사용량 안에서 쓸 수 있어요.</p>' +
+        '</div>';
+    }
+
+    return head +
+      '<div class="row-item"><span class="r-label">상태</span>' +
+        '<span class="r-value">켜짐 · ••••' + esc(kakao.key.slice(-4)) + '</span></div>' +
+      '<p class="sub">가게 이름·도로명주소를 카카오에서 먼저 찾고, 없으면 무료 지도로 다시 찾아요.</p>' +
+      (kakao.err === 'key'
+        ? '<p class="cloud-error">키가 맞지 않아요 · REST API 키를 다시 붙여넣어 주세요.</p>'
+        : '') +
+      '<div class="cloud-actions">' +
+        '<button class="btn-ghost" type="button" data-s="kakao-off">키 지우기</button>' +
+      '</div>' +
+      '<p class="sub cloud-note">키를 지우면 무료 지도 검색으로 돌아가요. 장소 기록은 그대로 남습니다.</p>' +
+      '</div>';
+  }
+
   /* ============================================================
      12. 공통 UI (토스트 · 확인창 · 탭)
      ============================================================ */
@@ -3858,6 +4316,11 @@
         else if (act === 'reset') resetAll();
         else if (act === 'cloud-sync') cloudSyncNow();
         else if (act === 'cloud-off') cloudDisconnect();
+        else if (act === 'kakao-off') {
+          saveKakao('');
+          renderSettings();
+          toast('카카오 키를 지웠어요 · 무료 지도 검색으로 돌아갑니다');
+        }
         else if (act === 'restore-bak') restoreAutoBackup();
       });
     }
@@ -3902,6 +4365,7 @@
   function init() {
     loadState();
     loadCloud();
+    loadKakao();
 
     if (typeof L === 'undefined') {
       var m = $('#map');
@@ -3974,7 +4438,14 @@
         houseScore: houseScore,
         rankResults: rankResults,
         photonResult: photonResult,
+        photonNameSearch: photonNameSearch,
         resultNameFor: resultNameFor,
+        isRoadOnlyResult: isRoadOnlyResult,
+        collapseRoadResults: collapseRoadResults,
+        dedupeRows: dedupeRows,
+        nameMatchScore: nameMatchScore,
+        resultNoteHtml: resultNoteHtml,
+        splitRoadAddress: splitRoadAddress,
         search: searchPlaces,
         getAutoName: function () { return autoName; },
         normalizeLink: normalizeLink,
@@ -4041,8 +4512,7 @@
           max: ADD_MAX
         },
         cloud: {
-          connect: cloudConnect,
-          flush: cloudFlush,
+          connect: cloudConnect,          flush: cloudFlush,
           syncNow: cloudSyncNow,
           schedule: scheduleCloudSync,
           buildPayload: buildPayload,
@@ -4079,6 +4549,15 @@
             updateCloudChip();
           },
           constants: { GIST_FILE: GIST_FILE, GIST_DESC: GIST_DESC, DEBOUNCE: CLOUD_DEBOUNCE, MAX: CLOUD_MAX_CHARS }
+        },
+        kakao: {
+          load: loadKakao,
+          save: saveKakao,
+          connected: kakaoConnected,
+          search: kakaoSearch,
+          cardHtml: kakaoCardHtml,
+          info: function () { return { key: kakao.key, err: kakao.err }; },
+          reset: function () { saveKakao(''); }
         }
       }
     };

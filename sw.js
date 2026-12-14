@@ -2,17 +2,17 @@
    - 같은 출처의 파일은 네트워크 우선(업데이트 반영), 실패 시 캐시
    - 지도 타일 · Nominatim · Photon 응답은 캐시하지 않음
 */
-var CACHE = 'travel-map-v13';
+var CACHE = 'travel-map-v14';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.1.10',
-  './app.js?v=1.1.10',
-  './manifest.webmanifest?v=1.1.10',
-  './icon-192.png?v=1.1.10',
-  './icon-512.png?v=1.1.10',
-  './icon-64.png?v=1.1.10',
-  './apple-touch-icon.png?v=1.1.10'
+  './style.css?v=1.1.11',
+  './app.js?v=1.1.11',
+  './manifest.webmanifest?v=1.1.11',
+  './icon-192.png?v=1.1.11',
+  './icon-512.png?v=1.1.11',
+  './icon-64.png?v=1.1.11',
+  './apple-touch-icon.png?v=1.1.11'
 ];
 
 self.addEventListener('install', function (e) {
