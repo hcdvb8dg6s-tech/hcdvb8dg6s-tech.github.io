@@ -2021,11 +2021,11 @@
   }
 
   function mapFitPadding() {
-    var pad = 34, top = pad + 46, bottom = pad;
+    var pad = 34, top = pad, bottom = pad;
     var sheet = $('#sheet');
     if (sheet && sheetExpanded) {
       var h = sheet.getBoundingClientRect().height || 0;
-      if (h > 0) bottom = Math.round(h * 0.72) + 10;      // 시트에 가리지 않게
+      if (h > 0) bottom = Math.round(h) + 12;      // 시트 위쪽 보이는 지도 안에 맞춘다
     }
     return { paddingTopLeft: [pad, top], paddingBottomRight: [pad, bottom] };
   }
