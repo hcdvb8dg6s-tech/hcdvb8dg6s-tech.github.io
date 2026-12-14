@@ -1970,7 +1970,9 @@
     }
     if (n.places.length) {
       inner += '<ul class="region-places"' + (open ? '' : ' hidden') + '>' +
-        n.places.slice().sort(placeOrder).map(placeRowHtml).join('') + '</ul>';
+        n.places.slice().sort(placeOrder).map(function (p) {
+          return placeRowHtml(p, { compact: true });
+        }).join('') + '</ul>';
     }
     var caret = '<span class="rt-caret' + (open ? ' open' : '') + '" aria-hidden="true">' +
       '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>';
@@ -2091,12 +2093,14 @@
     });
   }
 
-  function placeRowHtml(p) {
+  function placeRowHtml(p, opts) {
     var t = TYPES[p.type] || TYPES.other;
     var isWish = p.category === 'wish';
     var meta = [t.label];
-    if (p.city) meta.push(p.city);
-    else if (p.bndName) meta.push(p.bndName);
+    if (!(opts && opts.compact)) {          // 지역 나무 안에서는 동네가 이미 위에 있다
+      if (p.city) meta.push(p.city);
+      else if (p.bndName) meta.push(p.bndName);
+    }
     if (p.date) meta.push(fmtDay(p.date));
     var st = p.rating ? '<span class="pr-stars">' + stars(p.rating) + '</span>' : '';
     var lkMark = safeLink(p.link)
