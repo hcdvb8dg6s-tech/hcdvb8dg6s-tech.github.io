@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.9';
+  var APP_VERSION = '1.1.10';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -3604,8 +3604,6 @@
       var when = cloudStamp(cloudAt) || (payload && payload.updatedAt ? String(payload.updatedAt).slice(0, 10) : '');
       var mineAt = localUpdatedAt();
       var mineWhen = cloudStamp(mineAt);
-      var newer = (cloudAt && mineAt && Math.abs(cloudAt - mineAt) > CLOUD_CLOCK_SLACK)
-        ? (cloudAt > mineAt ? '클라우드' : '이 기기') : '';
       var id = 'cc-' + Date.now();
       root.insertAdjacentHTML('beforeend',
         '<div class="modal" id="' + id + '">' +
@@ -3616,7 +3614,6 @@
                 '클라우드: 장소 ' + cnt + '곳' + (when ? ' · ' + esc(when) + ' 저장' : '') + '<br>' +
                 '이 기기: 장소 ' + state.places.length + '곳' + (mineWhen ? ' · ' + esc(mineWhen) + ' 저장' : '') + '<br><br>' +
                 '어느 쪽을 남길까요? 고른 쪽으로 나머지가 덮어써져요.' +
-                (newer ? '<br><span class="cloud-newer">최근에 바뀐 쪽: ' + newer + '</span>' : '') +
               '</p>' +
               '<div class="cloud-actions stack" style="margin-top:14px">' +
                 '<button class="btn-primary" type="button" data-cc="cloud">클라우드에서 불러오기</button>' +
