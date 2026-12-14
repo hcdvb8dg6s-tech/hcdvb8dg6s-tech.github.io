@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.13';
+  var APP_VERSION = '1.1.14';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -1910,6 +1910,43 @@
   var sheetMode = 'region';         // 'region' | 'all'
   var regionOpen = {};              // 펼쳐 둔 지역 경로
 
+  /* 최상위 두 갈래 — 국내 / 해외 (한국 장소면 국내, 아니면 해외) */
+  var REGION_TOPS = [
+    { key: 'kr', label: '🇰🇷 국내' },
+    { key: 'intl', label: '✈️ 해외' }
+  ];
+  var TOP_LABEL = { kr: REGION_TOPS[0].label, intl: REGION_TOPS[1].label };
+
+  /* 대한민국 대략 경계 — 주소도 나라 코드도 없이 좌표만 있는 곳을 가려낼 때 */
+  function inKoreaBounds(p) {
+    var la = p ? +p.lat : NaN, lo = p ? +p.lon : NaN;
+    return isFinite(la) && isFinite(lo) && la > 33 && la < 39.5 && lo > 124 && lo < 132.5;
+  }
+
+  function regionTopKey(p) {
+    if (!p) return 'intl';
+    var cc = String(p.cc || '').toLowerCase();
+    if (cc) return cc === 'kr' ? 'kr' : 'intl';
+    if (isKoreanPlace(p)) return 'kr';
+    if (!String(p.addr || '').trim() && inKoreaBounds(p)) return 'kr';
+    return 'intl';
+  }
+
+  function regionTopLabel(p) { return TOP_LABEL[regionTopKey(p)]; }
+
+  /* 최상위 라벨(‘🇰🇷 국내’ · ‘✈️ 해외’) → 키, 아니면 '' */
+  function topKeyOfLabel(label) {
+    var s = String(label == null ? '' : label).trim();
+    for (var i = 0; i < REGION_TOPS.length; i++) if (REGION_TOPS[i].label === s) return REGION_TOPS[i].key;
+    return '';
+  }
+
+  function topIndexOf(label) {
+    var s = String(label == null ? '' : label).trim();
+    for (var i = 0; i < REGION_TOPS.length; i++) if (REGION_TOPS[i].label === s) return i;
+    return 99;
+  }
+
   function regionKey(path) { return (path || []).join(REGION_SEP); }
 
   function placeOrder(a, b) {
@@ -1918,7 +1955,7 @@
     return (b.createdAt || 0) - (a.createdAt || 0);
   }
 
-  /* 장소 목록 → 지역 나무 (지역별 → 시/군/구 → 동네 → 장소) */
+  /* 장소 목록 → 지역 나무 (국내·해외 → 시/도·나라 → 시/군/구·도시 → 동네 → 장소) */
   function buildRegionTree(list) {
     var roots = [];
     function findNode(arr, label) {
@@ -1926,18 +1963,20 @@
       return null;
     }
     (list || []).forEach(function (p) {
+      var top = regionTopKey(p);
       var path = regionOfPlace(p);
       if (!path.length) path = ['지역 미정'];
+      var full = [TOP_LABEL[top]].concat(path);      // 국내/해외 를 맨 위에 얹는다
       var arr = roots, walk = [];
-      for (var d = 0; d < path.length; d++) {
-        var label = path[d];
+      for (var d = 0; d < full.length; d++) {
+        var label = full[d];
         walk.push(label);
         var n = findNode(arr, label);
         if (!n) {
-          n = { label: label, depth: d + 1, path: walk.slice(), kids: [], places: [], count: 0 };
+          n = { label: label, depth: d + 1, path: walk.slice(), kids: [], places: [], count: 0, top: top };
           arr.push(n);
         }
-        if (d === path.length - 1) n.places.push(p);
+        if (d === full.length - 1) n.places.push(p);
         arr = n.kids;
       }
     });
@@ -1956,6 +1995,7 @@
     }
     roots.forEach(countNode);
     sortNode(roots);
+    roots.sort(function (a, b) { return topIndexOf(a.label) - topIndexOf(b.label); });  // 국내 먼저, 해외 다음
     return roots;
   }
 
@@ -1991,15 +2031,19 @@
       nodes.map(regionNodeHtml).join('') + '</ul>';
   }
 
-  /* 한 지역(경로)에 속한 지금 보이는 장소들 */
+  /* 한 지역(경로)에 속한 지금 보이는 장소들 — 경로 맨 앞이 국내/해외면 그 갈래부터 본다 */
   function placesInRegion(path) {
-    var want = regionKey(path);
-    if (!want) return [];
+    if (!path || !path.length) return [];
+    var top = topKeyOfLabel(path[0]);
+    var rest = top ? path.slice(1) : path.slice();
+    var want = regionKey(rest);
     return visiblePlaces().filter(function (p) {
+      if (top && regionTopKey(p) !== top) return false;
+      if (!want) return true;                    // 국내/해외 자체 — 그 갈래의 모든 곳
       var r = regionOfPlace(p);
       if (!r.length) r = ['지역 미정'];
-      if (r.length < path.length) return false;
-      return regionKey(r.slice(0, path.length)) === want;
+      if (r.length < rest.length) return false;
+      return regionKey(r.slice(0, rest.length)) === want;
     });
   }
 
@@ -2075,11 +2119,12 @@
     return open;
   }
 
-  /* 새로 담은 곳이 바로 보이도록 그 지역을 펼쳐 둔다 */
+  /* 새로 담은 곳이 바로 보이도록 그 지역을 펼쳐 둔다 (국내/해외부터) */
   function openRegionPath(p) {
+    if (!p) return;
     var path = regionOfPlace(p);
-    if (!path.length) return;
-    for (var d = 1; d <= path.length; d++) regionOpen[regionKey(path.slice(0, d))] = true;
+    var full = [regionTopLabel(p)].concat(path.length ? path : ['지역 미정']);
+    for (var d = 1; d <= full.length; d++) regionOpen[regionKey(full.slice(0, d))] = true;
   }
 
   function setSheetMode(mode) {
@@ -5174,6 +5219,10 @@
           of: regionOfPlace,
           derive: deriveRegion,
           slots: regionSlots,
+          top: regionTopLabel,
+          topKey: regionTopKey,
+          tops: REGION_TOPS,
+          topOfLabel: topKeyOfLabel,
           tree: buildRegionTree,
           html: regionTreeHtml,
           inRegion: placesInRegion,
