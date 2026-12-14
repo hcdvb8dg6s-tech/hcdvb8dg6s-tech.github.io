@@ -2025,6 +2025,10 @@
     var sheet = $('#sheet');
     if (sheet && sheetExpanded) {
       var h = sheet.getBoundingClientRect().height || 0;
+      // 펼쳐지는 중(전환 0.28초)이면 다 펼쳐질 높이로 계산한다
+      var winH = (typeof window !== 'undefined' && window.innerHeight) || 0;
+      var full = Math.min(winH * 0.62, 560);
+      if (winH && h < full) h = full;
       if (h > 0) bottom = Math.round(h) + 12;      // 시트 위쪽 보이는 지도 안에 맞춘다
     }
     return { paddingTopLeft: [pad, top], paddingBottomRight: [pad, bottom] };
