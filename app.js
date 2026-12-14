@@ -828,15 +828,20 @@
     return out;
   }
 
-  /* 화면에 똑같이 보이는 줄은 하나만 */
+  /* 화면에 똑같이 보이는 줄은 하나만 — 이름과 주소 표시가 같고 가까운 곳(시/시·군처럼
+     같은 지명이 행정 단위만 다르게 두 번 오는 경우)은 첫 번째만 남긴다. */
   function dedupeRows(list) {
-    var out = [], seen = {};
+    var out = [];
     (list || []).forEach(function (r) {
       if (!r) return;
-      var k = (r.name || '') + '|' + (r.display || '') + '|' +
-        (+r.lat).toFixed(4) + ',' + (+r.lon).toFixed(4);
-      if (seen[k]) return;
-      seen[k] = 1;
+      var label = (r.name || '') + '|' + (r.display || '');
+      var dup = false;
+      for (var i = 0; i < out.length; i++) {
+        var o = out[i];
+        if ((o.name || '') + '|' + (o.display || '') !== label) continue;
+        if (Math.abs(+o.lat - +r.lat) < 0.1 && Math.abs(+o.lon - +r.lon) < 0.1) { dup = true; break; }
+      }
+      if (dup) return;
       out.push(r);
     });
     return out;
@@ -1188,6 +1193,19 @@
     });
   }
 
+  /* 이름·도로명 검색: 카카오와 무료 지도 결과를 합치되, 이름이 꼭 같은 결과를 맨 앞에
+     (Kakao의 부분 일치가 ‘안시’ 같은 해외 도시를 덮지 않도록) */
+  function mergeSearchSources(kakaoList, osmList, q) {
+    var all = (kakaoList || []).concat(osmList || []);
+    var exact = [];
+    all.forEach(function (r) {
+      if (r && nameMatchScore(q, r.name) >= 4) exact.push(r);
+    });
+    var head = dedupeRows(exact);
+    var rest = all.filter(function (r) { return r && head.indexOf(r) < 0; });
+    return finalizeRows(head.concat(rest), null).slice(0, 8);
+  }
+
   /* 주소 검색: 여러 단계로 물어보고 가장 잘 맞는 결과를 돌려준다.
      stale()이 true가 되면(다른 검색을 시작함) 남은 요청을 멈춘다.
      카카오 키를 넣어 두었으면 카카오를 먼저 보고, 없으면 무료 지도로 다시 찾는다. */
@@ -1202,14 +1220,21 @@
     }
 
     if (!kakaoConnected()) return osm();
-    return kakaoSearch(text, p).then(function (list) {
+
+    // 주소처럼 보이면(번지 있음) 카카오를 먼저 — 번지가 정확히 잡히면 그것으로 끝
+    if (p && p.num) {
+      return kakaoSearch(text, p).then(function (list) {
+        if (isStale()) return [];
+        if (list && list.length) return list;
+        return osm();
+      }, osm);
+    }
+
+    // 가게 이름·도로명: 둘을 함께 보고 합친다
+    return Promise.all([kakaoSearch(text, p), osm()]).then(function (both) {
       if (isStale()) return [];
-      if (list && list.length) return list;
-      return osm();
-    }, function () {
-      if (isStale()) return [];
-      return osm();
-    });
+      return mergeSearchSources(both[0], both[1], text);
+    }, function () { return osm(); });
   }
 
   /* 무료 공개 지도(OSM: Nominatim + Photon)로 찾기 */
