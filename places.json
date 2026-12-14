@@ -1,0 +1,57 @@
+[
+  {
+    "id": "p_jamjam",
+    "name": "잼잼",
+    "category": "visited",
+    "type": "cafe",
+    "lat": 37.564619,
+    "lon": 126.924844,
+    "addr": "서울 마포구 성미산로29길 24"
+  },
+  {
+    "id": "p_koriko",
+    "name": "코리코카페 연남점",
+    "category": "wish",
+    "type": "cafe",
+    "lat": 37.564478,
+    "lon": 126.925567,
+    "addr": "서울 마포구 성미산로 165-7"
+  },
+  {
+    "id": "p_foryou",
+    "name": "포유",
+    "category": "wish",
+    "type": "restaurant",
+    "lat": 37.543415,
+    "lon": 127.054277,
+    "addr": "서울특별시 성동구 연무장길 41-26"
+  },
+  {
+    "id": "p_mokro",
+    "name": "다이닝 목로 성수점",
+    "category": "wish",
+    "type": "restaurant",
+    "lat": 37.543223,
+    "lon": 127.054723,
+    "addr": "서울특별시 성동구 연무장7가길 1 1층"
+  },
+  {
+    "id": "p_gyodong",
+    "name": "원조강릉교동반점 본점",
+    "category": "wish",
+    "type": "restaurant",
+    "lat": 37.758351,
+    "lon": 128.8930428,
+    "addr": "강원특별자치도 강릉시 강릉대로 205"
+  },
+  {
+    "id": "p_koreankorner",
+    "name": "Korean Korner",
+    "category": "wish",
+    "type": "restaurant",
+    "lat": 43.6107637,
+    "lon": 3.8760864,
+    "addr": "8 Pl. Martyrs de la Résistance, 34000 Montpellier, France",
+    "link": "https://maps.app.goo.gl/7vprnYJotUjKY8Ps5"
+  }
+]

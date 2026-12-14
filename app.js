@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.11';
+  var APP_VERSION = '1.1.12';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -77,6 +77,7 @@
     version: 1,
     places: [],
     trips: [],
+    dismissed: [],                                    // 비서가 담아 준 곳 중에서 지유가 지운 id
     settings: { showBoundaries: true, hintDismissed: false }
   };
   var bmeta = {};       // id -> { id, name, level, cc, country, area, ts, pts }
@@ -256,6 +257,7 @@
     if (s && typeof s === 'object') {
       state.places = Array.isArray(s.places) ? s.places : [];
       state.trips = Array.isArray(s.trips) ? s.trips : [];
+      state.dismissed = Array.isArray(s.dismissed) ? s.dismissed : [];
       state.settings = Object.assign({ showBoundaries: true, hintDismissed: false }, s.settings || {});
     }
     bmeta = lsGet(K_BIDX, {}) || {};
@@ -280,6 +282,7 @@
       if (!t.id) t.id = uid('t');
       if (!t.days || typeof t.days !== 'object') t.days = {};
     });
+    if (!Array.isArray(state.dismissed)) state.dismissed = [];
   }
 
   function saveState() {
@@ -2401,6 +2404,7 @@
       if (i >= 0) {
         var merged = Object.assign({}, state.places[i], payload);
         if (!payload.link) delete merged.link;
+        merged.serverOwned = false;      // 지유가 직접 고쳤으니 비서 쪽 내용으로 덮지 않는다
         state.places[i] = merged;
         if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
       }
@@ -2608,9 +2612,11 @@
     return best ? best.id : null;
   }
 
-  /* 담은 곳들의 동네 경계를 차례로 찾아 칠한다 (Nominatim 1.1초 간격은 nomRequest가 지킨다) */
+  /* 담은 곳들의 동네 경계를 차례로 찾아 칠한다 (Nominatim 1.1초 간격은 nomRequest가 지킨다)
+     opts.quiet = true 이면 결과 안내를 띄우지 않는다 (앱을 열 때 조용히 채울 때) */
   var lastImportToastAt = 0;
-  function runImportBoundaries(list) {
+  function runImportBoundaries(list, opts) {
+    opts = opts || {};
     var i = 0, got = [], fetched = 0;
     function step() {
       if (i >= list.length) return Promise.resolve(got);
@@ -2646,6 +2652,7 @@
       saveState();
       renderMap();
       renderSheet();
+      if (opts.quiet) return names;
       // 방금 받아 온 경계가 있을 때만 따로 알린다 (이미 저장된 동네면 저장 안내만 남긴다)
       if (!fetched) return names;
       var wait = Math.max(0, 1600 - (Date.now() - lastImportToastAt));
@@ -2807,6 +2814,11 @@
       else if (act === 'edit') { closeDetail(); openEditor(p); }
       else if (act === 'del') {
         confirmDialog('이 장소를 삭제할까요?', esc(p.name), '삭제', function () {
+          // 비서가 담아 준 곳을 지우면, 앱을 다시 열어도 places.json 에서 또 들어오지 않게 기억해 둔다
+          if (p.srcId) {
+            if (!Array.isArray(state.dismissed)) state.dismissed = [];
+            if (state.dismissed.indexOf(p.srcId) < 0) state.dismissed.push(p.srcId);
+          }
           state.places = state.places.filter(function (x) { return x.id !== p.id; });
           saveState();
           closeDetail();
@@ -3425,7 +3437,7 @@
           }
           keys.forEach(function (k) { lsDel(k); });
         } catch (e) {}
-        state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
+        state = { version: 1, places: [], trips: [], dismissed: [], settings: { showBoundaries: true, hintDismissed: false } };
         bmeta = {}; bindex = {}; geomCache = {};
         saveState();
         renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
@@ -3744,6 +3756,8 @@
       var at = Date.parse(payload.updatedAt || '') || 0;
       lsSet(K_MTS, at > 0 ? at : Date.now());
       renderAll();
+      // 복원한 기록에 비서가 담아 둔 곳이 빠져 있으면 곧 다시 합친다
+      if (serverSyncReady) setTimeout(function () { syncServerPlaces({ force: true }); }, 400);
       return true;
     } finally {
       cloudApplying = false;
@@ -3938,9 +3952,9 @@
     if (!cloudConnected() || cloudApplying) return;
     if (cloudTimer) return;                               // 곧 올라갈 변경이 예약돼 있음
     if (cloudBusy || cloudPullBusy) return;
-    if (cloudPending) { cloudFlush(); return; }
+    if (cloudPending) { return cloudFlush(); }
     if (Date.now() - cloudPullAt < CLOUD_RESUME_GAP) return;
-    cloudPull({ quiet: true });
+    return cloudPull({ quiet: true });
   }
 
   /* ── 연결 ──────────────────────────────────────────────── */
@@ -4179,6 +4193,161 @@
   }
 
   /* ============================================================
+     11.5 비서가 담아 둔 장소 (places.json 자동 동기화)
+     ------------------------------------------------------------
+     · 저장소 루트의 places.json 하나를 내려받아 이 기기 기록에 조용히 합친다
+     · 지유는 링크를 누르거나 백업을 불러올 필요가 없다 — 앱만 열면 들어와 있다
+     · 이미 담긴 곳(id, 또는 같은 이름 + 가까운 좌표)은 겹쳐 담지 않는다
+     · 지유가 직접 지운 곳은 다시 담지 않는다 (state.dismissed)
+     · 지유가 직접 고친 곳은 비서 쪽 내용으로 덮지 않는다 (serverOwned = false)
+     ============================================================ */
+  var SERVER_PLACES_URL = 'places.json';
+  var SERVER_PLACES_MAX = 300;        // 한 번에 받아들이는 최대 개수
+  var SERVER_SYNC_GAP  = 15000;       // 화면을 오갈 때 이 간격 안에서는 다시 받지 않는다
+  var serverSyncAt = 0;
+  var serverSyncBusy = null;
+  var serverSyncReady = false;        // 첫 클라우드 복원 판단이 끝나기 전에는 건드리지 않는다
+  var serverBndTried = {};            // 이번에 앱을 열어 둔 동안 경계 조회를 시도한 장소
+  var SERVER_FIELDS = ['name', 'type', 'category', 'addr', 'memo', 'link',
+    'date', 'rating', 'country', 'cc', 'city'];
+
+  /* 두 점 사이 거리 (m) — 중복 판정용 */
+  function metersApart(a, b) {
+    var dLat = (a.lat - b.lat) * 111320;
+    var dLon = (a.lon - b.lon) * 111320 * Math.cos((a.lat + b.lat) / 2 * Math.PI / 180);
+    return Math.sqrt(dLat * dLat + dLon * dLon);
+  }
+
+  /* 서버에서 온 한 곳이 이미 담긴 곳과 같은 곳인지 (id → 이름+좌표 → 주소 순) */
+  function findServerTwin(fresh, srcId) {
+    var n = normName(fresh.name);
+    var addr = normName(fresh.addr);
+    for (var i = 0; i < state.places.length; i++) {
+      var q = state.places[i];
+      if (srcId && q.srcId === srcId) return q;                 // 비서가 붙인 id 그대로
+      if (!n) continue;
+      var qn = normName(q.name);
+      var near = metersApart(q, fresh);
+      if (qn === n && near < 1000) return q;                    // 같은 이름 · 1km 안쪽 (같은 곳을 다르게 찍은 경우)
+      if (near < 200 && (qn.indexOf(n) >= 0 || n.indexOf(qn) >= 0)) return q;  // 이름이 겹쳐 보이는 같은 자리
+      if (addr && addr.length >= 6 && normName(q.addr) === addr) return q;     // 같은 주소
+    }
+    return null;
+  }
+
+  /* 비서가 고쳐 둔 내용을 이미 담긴 곳에 반영한다
+     (지유가 직접 손댄 곳 — serverOwned === false — 은 건드리지 않는다) */
+  function applyServerFields(dst, fresh) {
+    var snap = function () {
+      return JSON.stringify(SERVER_FIELDS.map(function (k) { return dst[k]; })
+        .concat([dst.lat, dst.lon]));
+    };
+    var before = snap();
+    SERVER_FIELDS.forEach(function (k) {
+      if (fresh[k] !== undefined && fresh[k] !== '') dst[k] = fresh[k];
+    });
+    if (Math.abs(dst.lat - fresh.lat) > 0.0004 || Math.abs(dst.lon - fresh.lon) > 0.0004) {
+      // 자리가 크게 바뀌었으면 경계도 다시 찾는다
+      dst.lat = fresh.lat; dst.lon = fresh.lon;
+      dst.boundaryId = null; dst.bndName = ''; dst.bndLevel = '';
+    }
+    if (before === snap()) return false;
+    dst.updatedAt = Date.now();
+    return true;
+  }
+
+  /* 받아 온 목록을 이 기기 기록에 합친다 — 겹치는 곳은 건너뛴다 */
+  function mergeServerPlaces(list) {
+    if (!Array.isArray(state.dismissed)) state.dismissed = [];
+    var now = Date.now(), added = [], changed = [];
+    list.forEach(function (raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      var srcId = txt(raw.id, 64);
+      if (srcId && state.dismissed.indexOf(srcId) >= 0) return;   // 지유가 지운 곳
+      var fresh = importablePlace(raw);
+      if (!fresh) return;
+      var twin = findServerTwin(fresh, srcId);
+      if (twin) {
+        if (srcId && twin.srcId !== srcId) twin.srcId = srcId;    // 다음부터는 id로 알아본다
+        if (twin.serverOwned !== false && applyServerFields(twin, fresh)) changed.push(twin);
+        return;
+      }
+      fresh.id = uid('p');
+      if (srcId) fresh.srcId = srcId;
+      fresh.serverOwned = true;              // 아직 지유가 직접 손대지 않은 곳
+      fresh.createdAt = now;
+      fresh.updatedAt = now;
+      state.places.push(fresh);
+      added.push(fresh);
+    });
+    return { added: added, changed: changed };
+  }
+
+  /* 새로 들어온 곳들의 동네 경계를 조용히 채운다 (이번에 한 번 시도한 곳은 다시 묻지 않음) */
+  function fillServerBoundaries(list) {
+    var todo = [];
+    list.forEach(function (p) {
+      if (!p || p.boundaryId || serverBndTried[p.id]) return;
+      serverBndTried[p.id] = 1;
+      todo.push(p);
+    });
+    if (todo.length) runImportBoundaries(todo, { quiet: true });
+  }
+
+  /* 저장소의 places.json 을 받아 이 기기 기록에 합친다 (조용히 · 실패해도 그냥 넘어감) */
+  function syncServerPlaces(opts) {
+    opts = opts || {};
+    if (!httpFetch) return Promise.resolve(false);
+    if (serverSyncBusy) return serverSyncBusy;
+    if (!opts.force && Date.now() - serverSyncAt < SERVER_SYNC_GAP) return Promise.resolve(false);
+    // 클라우드에서 기록을 맞추는 중이면 그다음에 — 복원할 기록이 빈 기록으로 막히지 않게
+    if (cloudConnected() && (cloudPullBusy || cloudApplying)) {
+      if ((opts.retry || 0) >= 10) return Promise.resolve(false);
+      return sleep(600).then(function () {
+        return syncServerPlaces({ force: true, retry: (opts.retry || 0) + 1 });
+      });
+    }
+    serverSyncAt = Date.now();
+    var done = function (v) { serverSyncBusy = null; return v; };
+    var url = SERVER_PLACES_URL + '?_t=' + Date.now();
+    try {
+      if (typeof location !== 'undefined' && location.href) url = new URL(url, location.href).href;
+    } catch (e) {}
+    serverSyncBusy = Promise.resolve().then(function () {
+      return httpFetch(url, { cache: 'no-store' });     // 던지는 오류도 여기서 받는다
+    }).then(function (res) {
+      if (!res || !res.ok) return null;          // 아직 없거나 못 받음 — 조용히 넘어감
+      return res.json();
+    }).then(function (data) {
+      var list = Array.isArray(data) ? data
+        : (data && Array.isArray(data.places) ? data.places : null);
+      if (!list || !list.length) return false;
+      var res = mergeServerPlaces(list.slice(0, SERVER_PLACES_MAX));
+      if (!res.added.length && !res.changed.length) return false;
+      if (res.added.length) { filterCat = 'all'; filterType = 'all'; renderFilters(); }
+      saveState();
+      renderSheet();
+      renderMap();
+      if (currentTab === 'trip') renderTrip();
+      if (res.added.length) {
+        toast(res.added.length === 1
+          ? '비서가 담아 둔 ‘' + shortName(res.added[0].name) + '’' + objParticle(res.added[0].name) + ' 가져왔어요'
+          : '비서가 담아 둔 새 장소 ' + res.added.length + '곳을 가져왔어요', 3200);
+        try { fillServerBoundaries(res.added); } catch (e) {}
+      }
+      return true;
+    }, function () { return false; })            // 인터넷이 끊겼거나 못 받음
+      .then(done, done);
+    return serverSyncBusy;
+  }
+
+  /* 화면으로 돌아왔을 때 — 첫 복원 판단 전이면 건너뛴다 */
+  function syncServerPlacesLater() {
+    if (!serverSyncReady) return;
+    setTimeout(function () { syncServerPlaces(); }, 300);
+  }
+
+  /* ============================================================
      12. 공통 UI (토스트 · 확인창 · 탭)
      ============================================================ */
   var toastTimer = null;
@@ -4359,6 +4528,7 @@
     window.addEventListener('pageshow', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 120);
       setTimeout(function () { cloudResume(); }, 300);      // 홈 화면 앱으로 돌아올 때도 최신으로
+      syncServerPlacesLater();                             // 비서가 담아 둔 곳도 같이 확인
     });
     window.addEventListener('focus', function () {
       setTimeout(function () { cloudResume(); }, 300);
@@ -4366,6 +4536,7 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
         setTimeout(function () { cloudResume(); }, 250);
+        syncServerPlacesLater();
       } else if (cloudConnected() && cloudPending && cloudTimer) {
         // 닫는 중에 디바운스를 기다리다 잃지 않도록 바로 한 번 올린다 (실패하면 다음에 다시)
         clearTimeout(cloudTimer); cloudTimer = null;
@@ -4420,13 +4591,27 @@
     handleAddLink();
 
     if (!state.places.length) {
-      setTimeout(function () { toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000); }, 700);
+      setTimeout(function () {
+        if (!state.places.length) toast('아래 + 버튼으로 첫 장소를 담아 보세요', 3000);
+      }, 700);
     }
 
     // 클라우드에 연결돼 있으면 앱을 열 때 최신 기록을 조용히 맞춘다
     // (사파리에서 담은 곳이 홈 화면 앱에도 그대로 보이게 — 첫 화면을 그린 뒤 백그라운드로)
     if (cloudConnected()) {
-      setTimeout(function () { cloudResume(); }, 600);
+      // 클라우드 복원 판단이 끝난 뒤에 비서가 담아 둔 곳(places.json)을 합친다
+      setTimeout(function () {
+        var p = cloudResume();
+        var after = function () { serverSyncReady = true; syncServerPlaces({ force: true }); };
+        if (p && typeof p.then === 'function') p.then(after, after);
+        else setTimeout(after, 1200);
+      }, 600);
+    } else {
+      // 연결 전에도 앱만 열면 비서가 담아 둔 장소가 들어와 있게
+      setTimeout(function () {
+        serverSyncReady = true;
+        syncServerPlaces();
+      }, 300);
     }
 
     // 클라우드 연결 상태에서 미처 못 올린 변경이 있으면 잠시 뒤 재시도
@@ -4535,6 +4720,16 @@
           find: findSavedPlace,
           runBoundaries: runImportBoundaries,
           max: ADD_MAX
+        },
+        server: {
+          sync: syncServerPlaces,
+          merge: mergeServerPlaces,
+          findTwin: findServerTwin,
+          applyFields: applyServerFields,
+          url: SERVER_PLACES_URL,
+          gap: SERVER_SYNC_GAP,
+          reset: function () { serverSyncAt = 0; serverBndTried = {}; },
+          info: function () { return { at: serverSyncAt, busy: !!serverSyncBusy, ready: serverSyncReady }; }
         },
         cloud: {
           connect: cloudConnect,          flush: cloudFlush,
