@@ -3963,9 +3963,9 @@
     }
     var caret = '<span class="st-caret' + (open ? ' open' : '') + '" aria-hidden="true">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>';
-    /* 개수는 요약이 필요한 위 두 단계에서만 (아래 단계마다 같은 숫자가 반복되지 않게) */
+    /* 개수는 여러 개를 묶은 위 두 단계에서만 (한 개짜리 묶음마다 같은 숫자가 반복되지 않게) */
     var countHtml = '';
-    if (n.depth <= 2 && (n.count > 1 || n.count > n.left)) {
+    if (n.depth <= 2 && n.count > 1) {
       countHtml = '<span class="st-count">' +
         (n.left ? '<span class="st-left">' + n.left + '개 살 것</span>' + (n.count > n.left ? ' · ' : '') : '') +
         (n.count > n.left ? (n.count - n.left) + '개 완료' : '') +
@@ -4662,7 +4662,9 @@
   }
 
   function localEmpty() {
-    return !state.places.length && !state.trips.length && !shopList().length && !Object.keys(bmeta).length;
+    // 살 것만 있는 기기는 예전처럼 ‘빈 기기’로 본다 — 클라우드 복원 판단을 바꾸지 않으려고
+    // (복원할 때 클라우드 기록에 살 것이 없으면 이 기기 살 것은 그대로 남는다)
+    return !state.places.length && !state.trips.length && !Object.keys(bmeta).length;
   }
 
   /* 이 기기 기록이 마지막으로 바뀐(또는 클라우드와 맞춰진) 시각 */
