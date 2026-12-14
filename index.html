@@ -11,12 +11,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="여행 지도">
 <meta name="format-detection" content="telephone=no">
-<link rel="manifest" href="./manifest.webmanifest?v=1.1.12">
-<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=1.1.12">
-<link rel="icon" type="image/png" sizes="64x64" href="./icon-64.png?v=1.1.12">
+<link rel="manifest" href="./manifest.webmanifest?v=1.1.13">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=1.1.13">
+<link rel="icon" type="image/png" sizes="64x64" href="./icon-64.png?v=1.1.13">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<link rel="stylesheet" href="./style.css?v=1.1.12">
+<link rel="stylesheet" href="./style.css?v=1.1.13">
 </head>
 <body>
 <div id="app">
@@ -65,6 +65,10 @@
           <div class="sheet-title-wrap">
             <h2 id="sheet-title">내 장소</h2>
             <p id="sheet-count">0곳</p>
+          </div>
+          <div class="sheet-mode" role="tablist" aria-label="목록 보기 방식">
+            <button class="mode-chip active" type="button" role="tab" data-sheet-mode="region" aria-selected="true">지역별</button>
+            <button class="mode-chip" type="button" role="tab" data-sheet-mode="all" aria-selected="false">전체</button>
           </div>
           <button id="btn-add-inline" class="round-add" type="button" aria-label="장소 추가">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -118,6 +122,6 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<script src="./app.js?v=1.1.12"></script>
+<script src="./app.js?v=1.1.13"></script>
 </body>
 </html>

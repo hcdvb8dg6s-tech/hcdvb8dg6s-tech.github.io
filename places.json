@@ -6,7 +6,15 @@
     "type": "cafe",
     "lat": 37.564619,
     "lon": 126.924844,
-    "addr": "서울 마포구 성미산로29길 24"
+    "addr": "서울 마포구 성미산로29길 24",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "서울특별시",
+    "region": [
+      "서울시",
+      "마포구",
+      "연남동"
+    ]
   },
   {
     "id": "p_koriko",
@@ -15,7 +23,15 @@
     "type": "cafe",
     "lat": 37.564478,
     "lon": 126.925567,
-    "addr": "서울 마포구 성미산로 165-7"
+    "addr": "서울 마포구 성미산로 165-7",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "서울특별시",
+    "region": [
+      "서울시",
+      "마포구",
+      "연남동"
+    ]
   },
   {
     "id": "p_foryou",
@@ -24,7 +40,15 @@
     "type": "restaurant",
     "lat": 37.543415,
     "lon": 127.054277,
-    "addr": "서울특별시 성동구 연무장길 41-26"
+    "addr": "서울특별시 성동구 연무장길 41-26",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "서울특별시",
+    "region": [
+      "서울시",
+      "성동구",
+      "성수2가3동"
+    ]
   },
   {
     "id": "p_mokro",
@@ -33,7 +57,15 @@
     "type": "restaurant",
     "lat": 37.543223,
     "lon": 127.054723,
-    "addr": "서울특별시 성동구 연무장7가길 1 1층"
+    "addr": "서울특별시 성동구 연무장7가길 1 1층",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "서울특별시",
+    "region": [
+      "서울시",
+      "성동구",
+      "성수2가3동"
+    ]
   },
   {
     "id": "p_gyodong",
@@ -42,7 +74,15 @@
     "type": "restaurant",
     "lat": 37.758351,
     "lon": 128.8930428,
-    "addr": "강원특별자치도 강릉시 강릉대로 205"
+    "addr": "강원특별자치도 강릉시 강릉대로 205",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "강릉시",
+    "region": [
+      "강원도",
+      "강릉시",
+      "교2동"
+    ]
   },
   {
     "id": "p_koreankorner",
@@ -52,6 +92,14 @@
     "lat": 43.6107637,
     "lon": 3.8760864,
     "addr": "8 Pl. Martyrs de la Résistance, 34000 Montpellier, France",
+    "country": "프랑스",
+    "cc": "fr",
+    "city": "Montpellier",
+    "region": [
+      "프랑스",
+      "몽펠리에",
+      "Centre Historique"
+    ],
     "link": "https://maps.app.goo.gl/7vprnYJotUjKY8Ps5"
   }
 ]

@@ -509,6 +509,102 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .empty-list b{ display: block; color: var(--ink-2); font-size: 14px; margin-bottom: 3px; }
 
+/* ── 지역별 목록 (시/도 › 시/군/구 › 동네 › 장소) ─────────── */
+.sheet-mode{
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.mode-chip{
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  color: var(--ink-3);
+  padding: 4px 9px;
+  border-radius: 999px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.mode-chip.active{
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(70,48,30,.14);
+}
+
+.region-tree, .region-tree ul{
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.region-node{ list-style: none; }
+.region-row{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 8px;
+  border-radius: 12px;
+  text-align: left;
+  color: var(--ink);
+}
+.region-row:active{ background: var(--paper); }
+.rt-caret{
+  flex: 0 0 auto;
+  width: 16px; height: 16px;
+  display: grid; place-items: center;
+  color: var(--ink-3);
+}
+.rt-caret svg{
+  width: 14px; height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .18s ease;
+}
+.rt-caret.open svg{ transform: rotate(90deg); }
+.rt-name{
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -.25px;
+}
+.region-row[data-depth="1"] .rt-name{ font-weight: 750; font-size: 14.5px; }
+.region-row[data-depth="2"] .rt-name{ font-size: 13.5px; font-weight: 660; }
+.region-row[data-depth="3"] .rt-name{ font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.rt-count{
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-3);
+  background: var(--paper);
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.region-children, .region-places{
+  margin: 0 0 2px 9px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.region-places{
+  margin-left: 17px;
+  padding-left: 2px;
+  border-left: 1px solid var(--line);
+}
+.region-children[hidden], .region-places[hidden]{ display: none; }
+.region-places .place-row{ padding: 8px 6px; }
+
 /* ── pick-on-map mode ────────────────────────────────────── */
 body.picking #filters,
 body.picking #fab-add{ display: none; }
