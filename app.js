@@ -4146,7 +4146,7 @@
   function deleteShopItem(id) {
     var it = findShopItem(id);
     if (!it) { var m = $('#shop-modal'); if (m) m.remove(); return; }
-    confirmDialog('이 살 것을 지울까요?', esc(it.name) + '을(를) 리스트에서 지웁니다.', '삭제', function () {
+    confirmDialog('이 살 것을 지울까요?', '‘' + esc(it.name) + '’' + objParticle(it.name) + ' 리스트에서 지웁니다.', '삭제', function () {
       state.shopping = shopList().filter(function (x) { return x.id !== id; });
       if (it.srcId) {
         var dis = shopDismissList();
