@@ -30,7 +30,8 @@ self.addEventListener('install', function (e) {
 self.addEventListener('activate', function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k !== CACHE; })
+      // 이 지도(travel-map-) 캐시만 정리한다 — /me/ 앱의 my-archive- 캐시는 건드리지 않음
+      return Promise.all(keys.filter(function (k) { return k !== CACHE && k.indexOf('travel-map-') === 0; })
         .map(function (k) { return caches.delete(k); }));
     }).then(function () { return self.clients.claim(); })
   );
@@ -43,6 +44,9 @@ self.addEventListener('fetch', function (e) {
   var url;
   try { url = new URL(req.url); } catch (err) { return; }
   if (url.origin !== self.location.origin) return;  // 타일·지오코딩은 건드리지 않음
+
+  // /me/ 아래의 '나에 대한 기록' 앱은 자기 서비스워커(/me/sw.js)이 맡는다 — 루트 SW는 가로채지 않음
+  if (url.pathname.indexOf('/me/') === 0) return;
 
   // 비서 장소 목록은 열 때마다 ?_t=시각 으로 새로 받는다 — 캐시에 쌓이지 않게 통과시킨다
   var bust = url.searchParams && url.searchParams.has('_t');
