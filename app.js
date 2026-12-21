@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.15';
+  var APP_VERSION = '1.1.16';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -95,6 +95,7 @@
   var selectedId = null;
   var filterCat = 'all';
   var filterType = 'all';
+  var filterScope = 'all';           // 'all' | 'kr' | 'intl' — 지도·목록에 보여 줄 범위 (전체·국내·해외)
   var sheetExpanded = false;
   var currentTab = 'map';
 
@@ -1580,6 +1581,7 @@
 
   function visiblePlaces() {
     return state.places.filter(function (p) {
+      if (filterScope !== 'all' && regionTopKey(p) !== filterScope) return false;
       if (filterCat !== 'all' && p.category !== filterCat) return false;
       if (filterType !== 'all' && p.type !== filterType) return false;
       return true;
@@ -1675,11 +1677,73 @@
   /* ============================================================
      6. 필터 · 목록 시트
      ============================================================ */
+  var SCOPE_FILTERS = [['all', '전체'], ['kr', '국내'], ['intl', '해외']];
   var CAT_FILTERS = [['all', '전체'], ['visited', '다녀온 곳'], ['wish', '가고 싶은 곳']];
   var TYPE_FILTERS = [['all', '전체'], ['restaurant', '맛집'], ['spot', '여행지'],
     ['cafe', '카페'], ['stay', '숙소'], ['shop', '쇼핑'], ['other', '기타']];
 
+  /* 지도 시야를 국내 전체 · 세계 전체로 (보이는 장소가 없을 때 쓰는 기본 시야) */
+  var KOREA_BOUNDS = [[33.0, 124.3], [38.8, 131.2]];
+  var WORLD_CENTER = [20, 0];
+  var WORLD_ZOOM = 2;
+
+  function flyToKorea() {
+    if (!map) return false;
+    var b = L.latLngBounds(KOREA_BOUNDS);
+    var opt = Object.assign({ maxZoom: 8, duration: 0.85 }, mapFitPadding());
+    try {
+      if (typeof map.flyToBounds === 'function') { map.flyToBounds(b, opt); return true; }
+      if (typeof map.fitBounds === 'function') { map.fitBounds(b, opt); return true; }
+    } catch (e) {}
+    return false;
+  }
+
+  function flyToWorld() {
+    if (!map) return false;
+    try {
+      if (typeof map.flyTo === 'function') map.flyTo(WORLD_CENTER, WORLD_ZOOM, { duration: 0.85 });
+      else map.setView(WORLD_CENTER, WORLD_ZOOM);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* 범위(전체·국내·해외)에 맞게 지도 시야를 맞춘다
+     — 범위 안에 보이는 곳이 있으면 그곳들에, 없으면 범위 전체(대한민국 · 세계)에 */
+  function fitScopeView() {
+    if (!map) return;
+    var vis = visiblePlaces();
+    if (filterScope === 'kr') {
+      if (vis.length) fitToPlaces(vis); else flyToKorea();
+    } else if (filterScope === 'intl') {
+      if (vis.length) fitToPlaces(vis); else flyToWorld();
+    } else if (vis.length) {
+      fitToPlaces(vis);
+    }
+  }
+
+  function setScopeFilter(scope) {
+    scope = (scope === 'kr' || scope === 'intl') ? scope : 'all';
+    if (scope === filterScope) return filterScope;
+    filterScope = scope;
+    selectedId = null;
+    renderFilters();
+    renderSheet();
+    renderMap();
+    fitScopeView();
+    if (sheetExpanded) setSheet(false);
+    return filterScope;
+  }
+
   function renderFilters() {
+    var scopeBox = $('#scope-pills');
+    if (scopeBox) {
+      scopeBox.innerHTML = SCOPE_FILTERS.map(function (pair) {
+        var v = pair[0], label = pair[1];
+        var on = filterScope === v;
+        return '<button class="scope-btn" role="tab" type="button" aria-selected="' + on +
+          '" data-scope-filter="' + v + '">' + label + '</button>';
+      }).join('');
+    }
     var catBox = $('#cat-pills');
     if (catBox) {
       catBox.innerHTML = CAT_FILTERS.map(function (pair) {
@@ -2162,6 +2226,217 @@
     });
   }
 
+  /* ============================================================
+     6.6 도장깨기 진행률 — 국내 시·도 / 해외 나라 도장
+     ------------------------------------------------------------
+     · 담아 둔 장소 전체(state.places)를 기준으로 센다
+       — 다녀온/가고 싶은 · 유형 필터와 상관없이 도장 현황은 그대로 보여 준다
+     · 한 나라(시·도)에 다녀온 곳과 가고 싶은 곳이 섞여 있으면
+       ‘다녀옴’으로 한 번만 센다 (가고 싶은 나라로 중복 계산 안 함)
+     · 누르면 그 나라 · 시·도의 장소들로 지도가 확대된다(flyToBounds)
+     ============================================================ */
+  var KR_SIDO_TOTAL = 17;          // 서울·부산·대구·인천·광주·대전·울산·세종 + 9개 도(제주 포함)
+
+  /* 해외 장소의 나라 이름 (지역 계층 → cc → country 순서) */
+  function stampCountryOf(p) {
+    var r = regionOfPlace(p);
+    if (r.length && r[0]) return r[0];
+    var cc = String((p && p.cc) || '').toLowerCase();
+    if (COUNTRY_KO[cc]) return COUNTRY_KO[cc];
+    var cn = String((p && p.country) || '').trim();
+    if (cn) return COUNTRY_NAME_KO[cn.toLowerCase()] || cn;
+    return '지역 미정';
+  }
+
+  /* 국내 장소의 시/도 이름 (지역 계층 → city 순서, 없으면 '') */
+  function stampSidoOf(p) {
+    var r = regionOfPlace(p);
+    var name = (r.length && r[0]) ? r[0] : '';
+    if (!name) name = canonSido(p && p.city) || '';
+    if (!name) return '';
+    return canonSido(name) || name;
+  }
+
+  /* 국내 동네 키 — 시·도 › 시/군/구 › 동까지 붙여 하나로 센다 */
+  function stampDongKey(p) {
+    var r = regionOfPlace(p);
+    return r.length ? r.join(REGION_SEP) : '';
+  }
+
+  /* 해외 도시 키 — 나라 › 도시 */
+  function stampCityKey(p) {
+    var r = regionOfPlace(p);
+    var country = stampCountryOf(p);
+    var city = (r.length > 1 && r[1]) ? r[1] : String((p && p.city) || '').trim();
+    if (!city) city = country;
+    return country + REGION_SEP + city;
+  }
+
+  function computeStamp(scope) {
+    scope = (scope === 'kr' || scope === 'intl') ? scope : 'all';
+    var places = state.places || [];
+    var out = {
+      scope: scope,
+      total: places.length,
+      visited: 0,
+      wish: 0,
+      kr: {
+        places: 0, visitedPlaces: 0, wishPlaces: 0,
+        sido: [], visitedSido: [], wishSido: [],
+        visitedSidoCount: 0, wishSidoCount: 0,
+        visitedDongCount: 0, totalSido: KR_SIDO_TOTAL
+      },
+      intl: {
+        places: 0, visitedPlaces: 0, wishPlaces: 0,
+        countries: [], visitedCountries: [], wishCountries: [],
+        visitedCountryCount: 0, wishCountryCount: 0, totalCountries: 0,
+        visitedCityCount: 0
+      }
+    };
+    var sidoMap = {}, countryMap = {}, dongs = {}, cities = {};
+
+    function bump(mapObj, key, visited) {
+      if (!key) return;
+      var g = mapObj[key] || (mapObj[key] = { name: key, visited: false, wish: false, count: 0 });
+      g.count++;
+      if (visited) g.visited = true; else g.wish = true;
+    }
+
+    places.forEach(function (p) {
+      var visited = p.category === 'visited';
+      if (visited) out.visited++; else out.wish++;
+      if (regionTopKey(p) === 'kr') {
+        out.kr.places++;
+        if (visited) out.kr.visitedPlaces++; else out.kr.wishPlaces++;
+        var sido = stampSidoOf(p);
+        bump(sidoMap, sido || '지역 미정', visited);
+        if (visited) {
+          var dk = stampDongKey(p);
+          if (dk) dongs[dk] = true;
+        }
+      } else {
+        out.intl.places++;
+        if (visited) out.intl.visitedPlaces++; else out.intl.wishPlaces++;
+        var country = stampCountryOf(p);
+        bump(countryMap, country, visited);
+        if (visited) {
+          var ck = stampCityKey(p);
+          if (ck) cities[ck] = true;
+        }
+      }
+    });
+
+    function groups(mapObj) {
+      return Object.keys(mapObj).map(function (k) { return mapObj[k]; }).sort(function (a, b) {
+        if (a.visited !== b.visited) return a.visited ? -1 : 1;       // 다녀온 곳 먼저
+        if (b.count !== a.count) return b.count - a.count;
+        return String(a.name).localeCompare(String(b.name), 'ko');
+      });
+    }
+
+    out.kr.sido = groups(sidoMap);
+    out.kr.sido.forEach(function (g) {
+      if (g.name === '지역 미정') return;                              // 17개 시·도에 넣지 않는다
+      if (g.visited) out.kr.visitedSido.push(g.name);
+      else if (g.wish) out.kr.wishSido.push(g.name);
+    });
+    out.kr.visitedSidoCount = out.kr.visitedSido.length;
+    out.kr.wishSidoCount = out.kr.wishSido.length;
+    out.kr.visitedDongCount = Object.keys(dongs).length;
+
+    out.intl.countries = groups(countryMap);
+    out.intl.countries.forEach(function (g) {
+      if (g.name === '지역 미정') return;
+      if (g.visited) out.intl.visitedCountries.push(g.name);
+      else if (g.wish) out.intl.wishCountries.push(g.name);
+    });
+    out.intl.visitedCountryCount = out.intl.visitedCountries.length;
+    out.intl.wishCountryCount = out.intl.wishCountries.length;
+    out.intl.totalCountries = out.intl.visitedCountryCount + out.intl.wishCountryCount;
+    out.intl.visitedCityCount = Object.keys(cities).length;
+    return out;
+  }
+
+  function stampBarHtml(done, total) {
+    var pct = total > 0 ? Math.max(0, Math.min(100, Math.round(done / total * 100))) : 0;
+    return '<div class="stamp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"' +
+      ' aria-valuenow="' + pct + '" aria-label="도장깨기 진행률">' +
+      '<span class="stamp-fill" style="width:' + pct + '%"></span></div>';
+  }
+
+  function stampChipHtml(kind, g) {
+    var cls = g.visited ? 'visited' : 'wish';
+    var attr = kind === 'kr' ? ' data-stamp-kr="' : ' data-stamp-country="';
+    var mark = g.visited ? '✓ ' : '';
+    var arrow = g.visited ? '다녀온 ' : '가고 싶은 ';
+    return '<button class="stamp-chip ' + cls + '" type="button"' + attr + esc(g.name) + '"' +
+      ' aria-label="' + esc(arrow + g.name + ' — 눌러서 지도에서 보기') + '">' +
+      '<b>' + mark + esc(g.name) + '</b><i>' + g.count + '</i></button>';
+  }
+
+  function stampCardHtml(st) {
+    if (st.scope === 'kr') {
+      var k = st.kr;
+      var chips = k.sido.map(function (g) { return stampChipHtml('kr', g); }).join('');
+      var head = '<div class="stamp-head"><span class="stamp-title">🇰🇷 국내 도장깨기</span>' +
+        '<span class="stamp-sub">다녀온 시·도 <b>' + k.visitedSidoCount + '</b> / ' + k.totalSido + '</span></div>';
+      var meta = '<div class="stamp-meta"><span>다녀온 동네 <b>' + k.visitedDongCount + '</b>곳</span>' +
+        '<span>가고 싶은 시·도 <b>' + k.wishSidoCount + '</b></span></div>';
+      var body = k.places
+        ? '<div class="stamp-chips">' + chips + '</div>'
+        : '<div class="stamp-empty">국내 시·도 ' + k.visitedSidoCount + ' / ' + k.totalSido +
+          ' · 아직 국내에 담은 곳이 없어요</div>';
+      return head + stampBarHtml(k.visitedSidoCount, k.totalSido) + meta + body;
+    }
+    if (st.scope === 'intl') {
+      var i = st.intl;
+      var chips2 = i.countries.map(function (g) { return stampChipHtml('intl', g); }).join('');
+      var head2 = '<div class="stamp-head"><span class="stamp-title">✈️ 해외 도장깨기</span>' +
+        '<span class="stamp-sub">다녀온 나라 <b>' + i.visitedCountryCount + '</b> · 가고 싶은 나라 <b>' +
+        i.wishCountryCount + '</b></span></div>';
+      var meta2 = '<div class="stamp-meta"><span>다녀온 도시 <b>' + i.visitedCityCount + '</b>곳</span>' +
+        '<span>도장 <b>' + i.visitedCountryCount + '</b> / <b>' + i.totalCountries + '</b>개국</span></div>';
+      var body2 = i.places
+        ? '<div class="stamp-chips">' + chips2 + '</div>'
+        : '<div class="stamp-empty">다녀온 나라 0 · 가고 싶은 나라 0 — 아직 해외에 담은 곳이 없어요</div>';
+      return head2 + stampBarHtml(i.visitedCountryCount, i.totalCountries) + meta2 + body2;
+    }
+    /* 전체 — 다녀온 곳 / 저장한 곳 + 국내·해외 요약 */
+    var head3 = '<div class="stamp-head"><span class="stamp-title">🏅 도장깨기</span>' +
+      '<span class="stamp-sub">다녀온 곳 <b>' + st.visited + '</b> / 저장한 곳 <b>' + st.total + '</b></span></div>';
+    var meta3 = '<div class="stamp-meta">' +
+      '<span>🇰🇷 시·도 <b>' + st.kr.visitedSidoCount + '</b> / ' + KR_SIDO_TOTAL + '</span>' +
+      '<span>✈️ 다녀온 나라 <b>' + st.intl.visitedCountryCount + '</b> · 가고 싶은 나라 <b>' +
+      st.intl.wishCountryCount + '</b></span></div>';
+    var hint3 = st.total ? '' : '<div class="stamp-empty">아직 모은 도장이 없어요 — 첫 장소를 담아 보세요</div>';
+    return head3 + stampBarHtml(st.visited, st.total) + meta3 + hint3;
+  }
+
+  function renderStamp() {
+    var box = $('#stamp-card');
+    if (!box) return;
+    var st = computeStamp(filterScope);
+    box.setAttribute('data-scope', st.scope);
+    box.innerHTML = stampCardHtml(st);
+  }
+
+  /* 도장 칩이 가리키는 장소들 — 그 나라 · 시·도의 담은 곳 전부 */
+  function stampPlaces(kind, name) {
+    var want = String(name == null ? '' : name);
+    return (state.places || []).filter(function (p) {
+      if (kind === 'kr') return regionTopKey(p) === 'kr' && (stampSidoOf(p) || '지역 미정') === want;
+      return regionTopKey(p) !== 'kr' && stampCountryOf(p) === want;
+    });
+  }
+
+  function flyToStamp(kind, name) {
+    var list = stampPlaces(kind, name);
+    if (!list.length) return false;
+    selectedId = null;
+    renderMarkers();
+    return fitToRegion(list);
+  }
+
   function placeRowHtml(p, opts) {
     var t = TYPES[p.type] || TYPES.other;
     var isWish = p.category === 'wish';
@@ -2209,6 +2484,7 @@
     else if (sheetMode === 'all') list.innerHTML = vis.map(placeRowHtml).join('');
     else list.innerHTML = regionTreeHtml(buildRegionTree(vis));
     renderSheetMode();
+    renderStamp();
     renderBrand();
   }
 
@@ -3176,7 +3452,7 @@
 
     if (added.length) {
       saveState();
-      filterCat = 'all'; filterType = 'all';       // 새로 담은 곳이 가려지지 않게
+      filterCat = 'all'; filterType = 'all'; filterScope = 'all';   // 새로 담은 곳이 가려지지 않게
       selectedId = added[0].id;
       if (currentTab !== 'map' && typeof switchTab === 'function') switchTab('map');
       setSheet(false);
@@ -5349,7 +5625,7 @@
       var res = mergeServerPlaces(list.slice(0, SERVER_PLACES_MAX));
       var grew = res.added.length > 0;
       if (grew || res.changed.length) {
-        if (grew) { filterCat = 'all'; filterType = 'all'; renderFilters(); }
+        if (grew) { filterCat = 'all'; filterType = 'all'; filterScope = 'all'; renderFilters(); }
         saveState();
         renderSheet();
         renderMap();
@@ -5569,7 +5845,8 @@
     selectedId = null;
     renderFilters();
     renderSheet();
-    renderMap({ fit: true });
+    renderMap();
+    fitScopeView();
     if (sheetExpanded) setSheet(false);
   }
 
@@ -5618,6 +5895,25 @@
       modeBox.addEventListener('click', function (ev) {
         var b = ev.target.closest('[data-sheet-mode]');
         if (b) setSheetMode(b.getAttribute('data-sheet-mode'));
+      });
+    }
+
+    var scopePills = $('#scope-pills');
+    if (scopePills) {
+      scopePills.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-scope-filter]');
+        if (!b) return;
+        setScopeFilter(b.getAttribute('data-scope-filter'));
+      });
+    }
+
+    var stampBox = $('#stamp-card');
+    if (stampBox) {
+      stampBox.addEventListener('click', function (ev) {
+        var chip = ev.target.closest('[data-stamp-kr], [data-stamp-country]');
+        if (!chip) return;
+        if (chip.hasAttribute('data-stamp-kr')) flyToStamp('kr', chip.getAttribute('data-stamp-kr'));
+        else flyToStamp('intl', chip.getAttribute('data-stamp-country'));
       });
     }
 
@@ -5859,7 +6155,7 @@
           reset: function () {
             state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
-            filterCat = 'all'; filterType = 'all';
+            filterCat = 'all'; filterType = 'all'; filterScope = 'all';
           },
           setState: function (s) { state = s; normalizeState(); },
           getState: function () { return state; },
@@ -5870,6 +6166,11 @@
           },
           setDraft: function (patch) { if (draft) Object.assign(draft, patch); },
           setFilter: function (c, t) { filterCat = c; filterType = t; },
+          setScope: function (s) { filterScope = (s === 'kr' || s === 'intl') ? s : 'all'; },
+          scope: function () { return filterScope; },
+          visible: visiblePlaces,
+          markers: function () { return Object.keys(markerRefs); },
+          boundaries: function () { return Object.keys(bndLayers); },
           renderSheet: renderSheet,
           renderFilters: renderFilters,
           renderTrip: renderTrip,
@@ -5897,6 +6198,18 @@
           saveState: saveState,
           applyPayload: applyPayload,
           renderAll: renderAll
+        },
+        stamp: {
+          compute: computeStamp,
+          html: stampCardHtml,
+          bar: stampBarHtml,
+          chip: stampChipHtml,
+          places: stampPlaces,
+          fly: flyToStamp,
+          country: stampCountryOf,
+          sido: stampSidoOf,
+          totalSido: KR_SIDO_TOTAL,
+          render: renderStamp
         },
         region: {
           of: regionOfPlace,

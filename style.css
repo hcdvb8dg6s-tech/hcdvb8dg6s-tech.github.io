@@ -355,6 +355,38 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 .pill.cat-wish .p-dot{ background: var(--wish); }
 .pill .p-emoji{ font-size: 13px; }
 
+/* ── 국내 · 해외 범위 전환 (지도 위 필터 맨 위) ──────────── */
+.scope-row{ padding-top: 2px; padding-bottom: 4px; }
+.scope-seg{
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255,253,249,.94);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-s);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.scope-btn{
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: background .15s, color .15s, transform .12s;
+}
+.scope-btn:active{ transform: scale(.96); }
+.scope-btn[aria-selected="true"]{
+  background: var(--ink);
+  color: #FFF8F1;
+}
+
 /* ── floating add button ─────────────────────────────────── */
 .fab{
   position: absolute;
@@ -610,6 +642,111 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .region-children[hidden], .region-places[hidden]{ display: none; }
 .region-places .place-row{ padding: 8px 6px; }
+
+/* ── 도장깨기 진행률 카드 (시트 안 · 지역 나무 위) ─────────── */
+.stamp-card{
+  flex: 0 0 auto;
+  margin: 0 12px 8px;
+  padding: 10px 12px 11px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, #FFF9F2, var(--paper));
+  border: 1px solid var(--line);
+}
+/* 시트가 접혀 있을 때는 지도를 가리지 않도록 숨긴다 */
+.sheet:not(.expanded) .stamp-card{ display: none; }
+.stamp-head{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.stamp-title{
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -.25px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.stamp-sub{
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.stamp-sub b{ font-weight: 800; color: var(--ink); }
+.stamp-bar{
+  height: 7px;
+  margin: 8px 0 7px;
+  border-radius: 999px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+.stamp-fill{
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #D2734A, var(--visited));
+  transition: width .3s ease;
+}
+.stamp-meta{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.stamp-meta b{ color: var(--ink); font-weight: 750; }
+.stamp-empty{
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.stamp-chips{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.stamp-chip{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: -.15px;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: transform .12s;
+}
+.stamp-chip:active{ transform: scale(.95); }
+.stamp-chip b{
+  font-weight: 750;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stamp-chip i{
+  font-style: normal;
+  font-weight: 600;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.stamp-chip.visited{
+  background: var(--visited-2);
+  color: #FFF8F1;
+  border: 1.5px solid var(--visited-2);
+}
+.stamp-chip.wish{
+  background: rgba(255,253,249,.92);
+  color: var(--wish-2);
+  border: 1.5px dashed var(--wish);
+}
 
 /* ── pick-on-map mode ────────────────────────────────────── */
 body.picking #filters,
