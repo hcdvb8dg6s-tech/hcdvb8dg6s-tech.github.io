@@ -609,7 +609,10 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   margin-top: 1px;
 }
 .pr-side{
-  flex: 0 0 auto;
+  flex: 0 0 60px;
+  width: 60px;
+  min-width: 60px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -621,6 +624,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 6px;
+  white-space: nowrap;
   color: var(--visited-2);
   background: var(--visited-bg);
 }
@@ -628,8 +632,9 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 
 /* ★ 꼭 갈 곳 별표 (목록 행 · 상세 · 편집기) */
 .pr-star{
-  flex: 0 0 auto;
+  flex: 0 0 44px;
   width: 44px; height: 44px;
+  box-sizing: border-box;
   display: grid;
   place-items: center;
   border-radius: 12px;
