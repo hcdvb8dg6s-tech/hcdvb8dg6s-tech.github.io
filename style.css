@@ -308,26 +308,46 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   z-index: 20;
   pointer-events: none;
 }
+/* 상단 칩 줄 — 아이폰 Safari·홈 화면(PWA)에서 손가락으로 옆으로 넘길 수 있어야 한다.
+   · 예전에는 통에 pointer-events: none 이 걸려 있어서 iOS 가 아예 스크롤 통으로
+     잡지 못했다(빈 틈은 아래 지도로 터치가 빠져 지도가 끌렸다) → 통 전체가 터치를 받는다
+   · touch-action: pan-x 로 가로 손짓만 이 통이 가져간다(세로는 지도로 가지 않는다)
+   · flex-wrap: nowrap 이라 칩은 한 줄로 이어지고 넘치면 가로로 스크롤된다 */
 .pill-row{
   display: flex;
-  gap: 7px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
-  scrollbar-width: none;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
-  padding: 4px calc(var(--safe-right) + 14px) 2px calc(var(--safe-left) + 14px);
-  pointer-events: none;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-user-select: none;
+  user-select: none;
+  padding: 3px calc(var(--safe-right) + 12px) 2px calc(var(--safe-left) + 12px);
+  pointer-events: auto;
 }
 .pill-row::-webkit-scrollbar{ display: none; }
-.pill-row + .pill-row{ padding-top: 5px; }
+.pill-row + .pill-row{ padding-top: 4px; }
+/* 오른쪽에 아직 더 볼 칩이 있을 때만 오른쪽 끝을 살짝 흐리게 */
+.pill-row[data-more-right="1"]{
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), rgba(0,0,0,.12) 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), rgba(0,0,0,.12) 100%);
+}
 .pill{
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 34px;
-  padding: 0 13px;
-  border-radius: 17px;
-  font-size: 13px;
+  gap: 4px;
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 16px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -.2px;
   color: var(--ink-2);
@@ -337,6 +357,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   white-space: nowrap;
+  touch-action: pan-x;
   transition: background .15s, color .15s, border-color .15s, transform .12s;
   pointer-events: auto;
 }
@@ -352,12 +373,20 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 /* 맛집 음식 종류 서브 필터 — 유형에서 맛집을 골랐을 때만 */
 .cuisine-row .pill{
   height: 30px;
-  padding: 0 11px;
-  font-size: 12px;
+  padding: 0 10px;
+  font-size: 11.5px;
   border-radius: 15px;
   box-shadow: none;
 }
 .cuisine-row .pill[aria-selected="true"]{ background: var(--visited); border-color: var(--visited); color: #FFF8F1; }
+/* 음식 종류 줄 맨 끝 ‘＋ 관리’ — 음식 종류 추가·삭제 모달을 연다 */
+.cuisine-row .pill.cuisine-manage{
+  color: var(--visited-2);
+  border: 1px dashed rgba(196,102,60,.55);
+  background: rgba(246,228,216,.92);
+  font-weight: 700;
+}
+.cuisine-row .pill.cuisine-manage[aria-selected="true"]{ background: var(--visited); border-color: var(--visited); color: #FFF8F1; }
 .pr-cuisine{
   display: inline-block;
   padding: 0 5px;
@@ -417,10 +446,10 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   background: var(--visited);
 }
 .pill.cat-wish .p-dot{ background: var(--wish); }
-.pill .p-emoji{ font-size: 13px; }
+.pill .p-emoji{ font-size: 12px; }
 
 /* ── 국내 · 해외 범위 전환 (지도 위 필터 맨 위) ──────────── */
-.scope-row{ padding-top: 2px; padding-bottom: 4px; }
+.scope-row{ padding-top: 2px; padding-bottom: 3px; }
 .scope-seg{
   pointer-events: auto;
   display: inline-flex;
@@ -435,14 +464,15 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   backdrop-filter: blur(8px);
 }
 .scope-btn{
-  height: 30px;
-  padding: 0 14px;
+  height: 28px;
+  padding: 0 12px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: -.2px;
   color: var(--ink-2);
   white-space: nowrap;
+  touch-action: pan-x;
   transition: background .15s, color .15s, transform .12s;
 }
 .scope-btn:active{ transform: scale(.96); }
@@ -1863,6 +1893,26 @@ body.picking #fab-add{ display: none; }
 .menu-chip span:first-child{ min-width: 0; overflow-wrap: anywhere; }
 .menu-chip .mc-x{ flex: 0 0 auto; opacity: .65; font-size: 14px; line-height: 1; }
 .menu-chip:active{ transform: scale(.97); }
+
+/* 음식 종류 관리 모달 — 각 칩을 누르면 그 종류를 지운다 */
+.cm-chip{ gap: 4px; }
+.cm-chip .cm-count{
+  flex: 0 0 auto;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: rgba(196,102,60,.16);
+  color: var(--visited-2);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+}
+.cm-chip .mc-x{ color: var(--visited-2); opacity: .8; }
+.cm-actions{ display: flex; gap: 8px; margin-top: 4px; }
+.cm-actions .btn-ghost{ flex: 1 1 auto; }
+.cm-empty{ font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }
+.cm-count-total{ font-size: 12px; color: var(--ink-3); min-width: 44px; text-align: right; }
 
 /* 살 것 목록의 🛍️ 장소 배지 · 쇼핑 장소 선택 상자 */
 .si-meta .si-place{

@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.20';
+  var APP_VERSION = '1.1.21';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -43,11 +43,20 @@
   var MENU_ITEM_MAX = 60;
   function isMenuType(t) { return !!MENU_TYPES[t]; }
 
-  /* ── 맛집 음식 종류 (선택) ───────────────────────────────
+  /* ── 맛집 음식 종류 (선택) ─────────────────────────────────
      · 맛집(restaurant) 장소에만 cuisine 문자열로 담는다 (한식 · 일식 …)
-     · 고르지 않아도 괜찮다 — 비어 있으면 필드 자체를 두지 않는다 */
-  var CUISINES = ['한식', '일식', '중식', '양식', '분식', '아시안', '술집', '기타'];
+     · 고르지 않아도 괜찮다 — 비어 있으면 필드 자체를 두지 않는다
+     · 목록은 state.cuisines (문자열 배열) — 지유가 직접 더하고 지운다
+     · 예전 데이터에 state.cuisines 가 없으면 DEFAULT_CUISINES 로 시작한다 */
+  var DEFAULT_CUISINES = ['한식', '일식', '중식', '양식', '분식', '아시안', '술집', '기타'];
   var CUISINE_MAX = 20;
+  var CUISINE_LIST_MAX = 40;
+
+  /* 지금 쓰는 음식 종류 목록 (state.cuisines 단일 원본) */
+  function cuisines() {
+    if (!Array.isArray(state.cuisines)) state.cuisines = DEFAULT_CUISINES.slice();
+    return state.cuisines;
+  }
 
   /* ── 체인점 (여러 지점) ────────────────────────────────────
      · place.isChain: true 로 브랜드 하나만 저장한다 — 없으면 필드 자체를 두지 않는다
@@ -136,7 +145,80 @@
   }
   function cleanCuisine(v) {
     var s = txt(v, CUISINE_MAX);
-    return CUISINES.indexOf(s) >= 0 ? s : '';
+    if (!s) return '';
+    var list = cuisines();
+    for (var i = 0; i < list.length; i++) if (list[i] === s) return s;
+    var k = normName(s);
+    for (var j = 0; j < list.length; j++) if (normName(list[j]) === k) return list[j];
+    return '';
+  }
+  /* 음식 종류 목록 정리 — 공백 정리 · 빈 값 버림 · 중복 버림 · 최대 CUISINE_LIST_MAX개 */
+  function cleanCuisineList(raw) {
+    var arr = Array.isArray(raw) ? raw : [];
+    var out = [], seen = {};
+    for (var i = 0; i < arr.length && out.length < CUISINE_LIST_MAX; i++) {
+      var s = txt(arr[i], CUISINE_MAX);
+      if (!s) continue;
+      var k = normName(s);
+      if (!k || seen[k]) continue;
+      seen[k] = 1;
+      out.push(s);
+    }
+    return out;
+  }
+  /* 이 음식 종류를 쓰는 맛집 장소 수 */
+  function cuisineUsedCount(name) {
+    var k = normName(name);
+    if (!k) return 0;
+    var n = 0;
+    state.places.forEach(function (p) {
+      if (p && p.cuisine && normName(p.cuisine) === k) n++;
+    });
+    return n;
+  }
+  /* 음식 종류 추가 — { ok, name } 또는 { ok:false, reason:'empty'|'dup'|'limit' } */
+  function addCuisine(raw) {
+    var name = txt(raw, CUISINE_MAX);
+    if (!name) return { ok: false, reason: 'empty' };
+    var list = cuisines();
+    var k = normName(name);
+    for (var i = 0; i < list.length; i++) {
+      if (normName(list[i]) === k) return { ok: false, reason: 'dup', name: list[i] };
+    }
+    if (list.length >= CUISINE_LIST_MAX) return { ok: false, reason: 'limit' };
+    list.push(name);
+    return { ok: true, name: name };
+  }
+  /* 음식 종류 삭제 — 장소는 절대 지우지 않는다. 그 종류를 쓰던 장소의 cuisine 표시만 비운다.
+     지금 걸려 있는 음식 종류 필터가 삭제된 종류면 전체('all')로 되돌린다. */
+  function deleteCuisine(name) {
+    var list = cuisines();
+    var k = normName(name);
+    if (!k) return { ok: false, removed: '', places: 0 };
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) if (normName(list[i]) === k) { idx = i; break; }
+    if (idx < 0) return { ok: false, removed: '', places: 0 };
+    var removed = list.splice(idx, 1)[0];
+    var cleared = 0;
+    state.places.forEach(function (p) {
+      if (p && p.cuisine && normName(p.cuisine) === k) { delete p.cuisine; cleared++; }
+    });
+    if (filterCuisine !== 'all' && normName(filterCuisine) === k) filterCuisine = 'all';
+    if (draft && draft.cuisine && normName(draft.cuisine) === k) draft.cuisine = '';
+    return { ok: true, removed: removed, places: cleared };
+  }
+  /* 기본 음식 종류 중 빠진 것을 다시 넣는다 (직접 더한 종류는 그대로 둔다) */
+  function restoreDefaultCuisines() {
+    var list = cuisines();
+    var have = {};
+    list.forEach(function (c) { have[normName(c)] = 1; });
+    var added = 0;
+    DEFAULT_CUISINES.forEach(function (c) {
+      if (have[normName(c)]) return;
+      if (list.length >= CUISINE_LIST_MAX) return;
+      list.push(c); have[normName(c)] = 1; added++;
+    });
+    return added;
   }
   function cleanMenuList(raw) {
     var arr = Array.isArray(raw) ? raw : (raw == null ? [] : [raw]);
@@ -201,6 +283,7 @@
     places: [],
     trips: [],
     shopping: [],                                     // 살 것 리스트
+    cuisines: DEFAULT_CUISINES.slice(),               // 맛집 음식 종류 목록 (직접 추가·삭제)
     dismissed: [],                                    // 비서가 담아 준 곳 중에서 지유가 지운 id
     shopDismissed: [],                                // 비서가 넣어 준 살 것 중에서 지유가 지운 id
     settings: { showBoundaries: true, hintDismissed: false }
@@ -387,6 +470,8 @@
       state.places = Array.isArray(s.places) ? s.places : [];
       state.trips = Array.isArray(s.trips) ? s.trips : [];
       state.shopping = Array.isArray(s.shopping) ? s.shopping : [];
+      // 음식 종류 — 예전 데이터에는 없다. 있을 때만 받아오고 없으면 기본 목록 유지
+      if (Array.isArray(s.cuisines)) state.cuisines = s.cuisines;
       state.dismissed = Array.isArray(s.dismissed) ? s.dismissed : [];
       state.shopDismissed = Array.isArray(s.shopDismissed) ? s.shopDismissed : [];
       state.bndTry = (s.bndTry && typeof s.bndTry === 'object') ? s.bndTry : {};
@@ -402,6 +487,9 @@
 
   /* 예전/불러온 데이터 방어: 필드 보정 */
   function normalizeState() {
+    // 음식 종류 목록은 장소보다 먼저 정리한다 (장소의 cuisine 이 목록 안에 있어야 하므로)
+    if (!Array.isArray(state.cuisines)) state.cuisines = DEFAULT_CUISINES.slice();
+    else state.cuisines = cleanCuisineList(state.cuisines);
     state.places.forEach(function (p) {
       if (!p.id) p.id = uid('p');
       if (p.category !== 'visited' && p.category !== 'wish') p.category = 'visited';
@@ -2215,6 +2303,13 @@
   }
 
   function renderFilters() {
+    // 필터를 누를 때마다 줄이 다시 그려져도 보던 가로 위치를 유지한다
+    var keepScroll = {};
+    $$('#filters .pill-row').forEach(function (row, i) {
+      keepScroll[row.id || ('row' + i)] = row.scrollLeft;
+    });
+    // 음식 종류 목록에서 사라진 종류가 아직 필터에 걸려 있으면 전체로 되돌린다
+    if (filterCuisine !== 'all' && cuisines().indexOf(filterCuisine) < 0) filterCuisine = 'all';
     var scopeBox = $('#scope-pills');
     if (scopeBox) {
       scopeBox.innerHTML = SCOPE_FILTERS.map(function (pair) {
@@ -2262,19 +2357,36 @@
     var cuBox = $('#cuisine-pills');
     if (cuBox) {
       if (filterType === 'restaurant') {
-        var cuOpts = [['all', '전체']].concat(CUISINES.map(function (c) { return [c, c]; }));
+        var cuOpts = [['all', '전체']].concat(cuisines().map(function (c) { return [c, c]; }));
         cuBox.innerHTML = cuOpts.map(function (pair) {
           var v = pair[0], label = pair[1];
           var on = filterCuisine === v;
           return '<button class="pill" role="tab" type="button" aria-selected="' + on +
             '" data-cuisine-filter="' + esc(v) + '">' + esc(label) + '</button>';
-        }).join('');
+        }).join('') +
+          '<button class="pill cuisine-manage" type="button" data-cuisine-manage="1" ' +
+            'aria-label="음식 종류 추가·삭제">＋ 관리</button>';
         cuBox.classList.remove('hidden');
       } else {
         cuBox.innerHTML = '';
         cuBox.classList.add('hidden');
       }
     }
+    // 보던 가로 위치 되돌리고, 오른쪽에 더 있는 줄에만 페이드 힌트
+    $$('#filters .pill-row').forEach(function (row, i) {
+      var k = row.id || ('row' + i);
+      if (keepScroll[k]) row.scrollLeft = keepScroll[k];
+    });
+    updateChipOverflowHints();
+  }
+
+  /* 가로 스크롤 칩 줄: 오른쪽에 아직 볼 칩이 있으면 약한 페이드 힌트(data-more-right)를 켠다 */
+  function updateChipOverflowHints() {
+    $$('#filters .pill-row').forEach(function (row) {
+      var more = (row.scrollWidth - row.clientWidth - row.scrollLeft) > 2;
+      if (more) row.setAttribute('data-more-right', '1');
+      else row.removeAttribute('data-more-right');
+    });
   }
 
   function renderBrand() {
@@ -3535,7 +3647,7 @@
   function cuisineChipsHtml() {
     var cur = draft && draft.cuisine ? draft.cuisine : '';
     var html = '<button class="chip cuisine-chip" type="button" data-cuisine-chip="" aria-pressed="' + (!cur) + '">선택 안 함</button>';
-    CUISINES.forEach(function (c) {
+    cuisines().forEach(function (c) {
       html += '<button class="chip cuisine-chip" type="button" data-cuisine-chip="' + esc(c) + '" aria-pressed="' + (cur === c) + '">' + esc(c) + '</button>';
     });
     return html;
@@ -3546,6 +3658,12 @@
     return '<div class="field" id="e-cuisine-field">' +
       '<span class="field-label">음식 종류 <span class="field-opt">선택</span></span>' +
       '<div class="chips" id="e-cuisine-chips">' + cuisineChipsHtml() + '</div>' +
+      '<div class="search-row" style="margin-top:8px">' +
+        '<input class="input" id="e-cuisine-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + CUISINE_MAX + '" ' +
+          'placeholder="새 음식 종류 (예: 베트남)">' +
+        '<button class="btn-quiet" type="button" data-e="cuisine-add">추가</button>' +
+      '</div>' +
+      '<div class="lk-hint-row"><span class="lk-hint">없는 종류는 여기서 바로 더해요 — ‘음식 종류’ 필터와 관리 목록에도 함께 들어가요.</span></div>' +
       '</div>';
   }
 
@@ -3565,6 +3683,26 @@
   function refreshCuisineChips() {
     var box = $('#e-cuisine-chips');
     if (box) box.innerHTML = cuisineChipsHtml();
+  }
+
+  /* 편집기 안에서 새 음식 종류를 바로 더하고 그것을 선택한다 (state.cuisines 단일 원본) */
+  function addCuisineFromEditor() {
+    if (!draft) return;
+    var input = $('#e-cuisine-input');
+    var res = addCuisine(input ? input.value : '');
+    if (!res.ok) {
+      if (res.reason === 'empty') toast('음식 종류를 적어 주세요');
+      else if (res.reason === 'dup') toast('이미 있는 음식 종류예요');
+      else toast('음식 종류가 너무 많아요 (최대 ' + CUISINE_LIST_MAX + '개)', 2600);
+      return;
+    }
+    draft.cuisine = res.name;
+    if (input) input.value = '';
+    saveState();
+    refreshCuisineChips();
+    renderFilters();
+    toast('‘' + res.name + '’ 음식 종류를 더했어요');
+    try { if (input) input.focus(); } catch (e) {}
   }
 
   function addMenuFromEditor() {
@@ -3729,6 +3867,7 @@
         else if (act === 'bnd-change') openCandidatePicker();
         else if (act === 'bnd-retry') retryBoundary();
         else if (act === 'menu-add') addMenuFromEditor();
+        else if (act === 'cuisine-add') addCuisineFromEditor();
         else if (act === 'star') { draft.starred = !draft.starred; refreshStarChip(); }
         else if (act === 'chain') { draft.isChain = !draft.isChain; refreshChainChip(); }
         else if (act === 'region-add') addChainRegionsFromEditor();
@@ -3784,6 +3923,10 @@
       if (ev.target && ev.target.id === 'e-chain-region-input' && ev.key === 'Enter') {
         ev.preventDefault();
         addChainRegionsFromEditor();
+      }
+      if (ev.target && ev.target.id === 'e-cuisine-input' && ev.key === 'Enter') {
+        ev.preventDefault();
+        addCuisineFromEditor();
       }
     });
 
@@ -5921,6 +6064,10 @@
       '</div>' +
 
       '<div class="card"><h3>지도</h3>' +
+        '<button class="row-item" type="button" data-s="cuisines">' +
+          '<span><span class="r-label">음식 종류 관리</span>' +
+          '<span class="r-sub">맛집 음식 종류를 더하거나 지워요</span></span>' +
+          '<span class="r-value">' + cuisines().length + '개</span></button>' +
         '<button class="row-item" type="button" data-s="toggle-bnd">' +
           '<span><span class="r-label">경계 색칠</span>' +
           '<span class="r-sub">동·도시 단위로 색을 채워요</span></span>' +
@@ -6055,6 +6202,8 @@
           // 살 것 — 예전 백업(장소·여행만)을 가져올 때는 지금 살 것을 지우지 않는다
           if (Array.isArray(st.shopping)) state.shopping = st.shopping;
           if (Array.isArray(st.shopDismissed)) state.shopDismissed = st.shopDismissed;
+          // 음식 종류 — 예전 백업에는 없다. 있으면 그대로 받고, 없으면 지금 목록을 유지한다
+          if (Array.isArray(st.cuisines)) state.cuisines = st.cuisines;
           if (data.boundaries && typeof data.boundaries === 'object') {
             Object.keys(data.boundaries).forEach(function (id) {
               var entry = data.boundaries[id];
@@ -6117,7 +6266,7 @@
           }
           keys.forEach(function (k) { lsDel(k); });
         } catch (e) {}
-        state = { version: 1, places: [], trips: [], shopping: [], dismissed: [], shopDismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
+        state = { version: 1, places: [], trips: [], shopping: [], cuisines: DEFAULT_CUISINES.slice(), dismissed: [], shopDismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
         bmeta = {}; bindex = {}; geomCache = {};
         saveState();
         renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
@@ -6414,6 +6563,8 @@
       // 살 것 — 예전 기록(장소·여행만 있음)을 불러올 때는 지금 살 것을 지우지 않는다
       state.shopping = Array.isArray(st.shopping) ? st.shopping : state.shopping;
       state.shopDismissed = Array.isArray(st.shopDismissed) ? st.shopDismissed : state.shopDismissed;
+      // 음식 종류 — 예전 기록에는 없다. 있으면 그대로 쓰고, 없으면 지금 목록을 유지한다
+      state.cuisines = Array.isArray(st.cuisines) ? st.cuisines : state.cuisines;
 
       Object.keys(bmeta).forEach(function (id) { lsDel(K_BND + id); });
       bmeta = {}; geomCache = {}; bindex = {};
@@ -7222,6 +7373,152 @@
     });
   }
 
+  /* ── 음식 종류 관리 모달 ──────────────────────────────────────
+     · 지금 음식 종류를 칩으로 보여 주고, 칩(×)을 누르면 그 종류를 지운다
+     · 입력칸 + 추가(Enter) — 공백 정리·중복 금지·빈 값 무시
+     · 지운 종류를 쓰던 장소는 그대로 남고 cuisine 표시만 비운다
+     · ‘기본값으로 복원’ 으로 빠진 기본 종류를 다시 넣을 수 있다 */
+  function cuisineManagerChipsHtml() {
+    var list = cuisines();
+    if (!list.length) {
+      return '<span class="cm-empty">아직 음식 종류가 없어요. 아래에서 더하거나 ‘기본값으로 복원’을 눌러 주세요.</span>';
+    }
+    return list.map(function (c) {
+      var n = cuisineUsedCount(c);
+      return '<button class="menu-chip cm-chip" type="button" data-cm-del="' + esc(c) + '" ' +
+        'aria-label="' + esc(c) + ' 음식 종류 지우기">' +
+        '<span>' + esc(c) + '</span>' +
+        (n ? '<span class="cm-count" title="이 종류를 쓰는 장소">' + n + '</span>' : '') +
+        '<span class="mc-x" aria-hidden="true">×</span></button>';
+    }).join('');
+  }
+
+  function cuisineManagerHtml() {
+    var list = cuisines();
+    return '<div class="modal" id="cuisine-modal">' +
+      '<div class="modal-panel">' +
+        '<div class="modal-head">' +
+          '<button class="link" type="button" data-cm="close">닫기</button>' +
+          '<h2>음식 종류 관리</h2>' +
+          '<span class="cm-count-total" id="cm-count-total">' + list.length + '개</span>' +
+        '</div>' +
+        '<div class="modal-body">' +
+          '<div class="field">' +
+            '<span class="field-label">지금 음식 종류 <span class="field-opt" id="cm-count">' + list.length + '개</span></span>' +
+            '<div class="chips" id="cm-chips">' + cuisineManagerChipsHtml() + '</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="cm-input">새 음식 종류</label>' +
+            '<div class="search-row">' +
+              '<input class="input" id="cm-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + CUISINE_MAX + '" ' +
+                'placeholder="예: 베트남, 태국, 브런치">' +
+              '<button class="btn-quiet" type="button" data-cm="add">추가</button>' +
+            '</div>' +
+            '<div class="lk-hint-row"><span class="lk-hint">＋ 관리 버튼과 맛집 편집기의 음식 종류 칸에도 바로 나와요.</span></div>' +
+          '</div>' +
+          '<div class="cm-actions">' +
+            '<button class="btn-ghost" type="button" data-cm="defaults">기본값으로 복원</button>' +
+          '</div>' +
+          '<p class="lk-hint" style="margin-top:10px">칩을 누르면 그 음식 종류를 지워요. 그 종류를 쓰던 장소는 <b>그대로 남고</b> 음식 종류 표시만 비워요.</p>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function refreshCuisineManager() {
+    var modal = $('#cuisine-modal');
+    if (!modal) return;
+    var list = cuisines();
+    var chips = $('#cm-chips', modal);
+    if (chips) chips.innerHTML = cuisineManagerChipsHtml();
+    var cnt = $('#cm-count', modal);
+    if (cnt) cnt.textContent = list.length + '개';
+    var tot = $('#cm-count-total', modal);
+    if (tot) tot.textContent = list.length + '개';
+  }
+
+  function openCuisineManager() {
+    var root = $('#modal-root');
+    if (!root) return;
+    var old = $('#cuisine-modal');
+    if (old) old.remove();
+    root.insertAdjacentHTML('beforeend', cuisineManagerHtml());
+    var modal = $('#cuisine-modal');
+    if (!modal) return;
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { closeCuisineManager(); return; }
+      var act = ev.target.closest('[data-cm]');
+      if (act) {
+        var a = act.getAttribute('data-cm');
+        if (a === 'close') closeCuisineManager();
+        else if (a === 'add') addCuisineFromManager();
+        else if (a === 'defaults') restoreCuisinesFromManager();
+        return;
+      }
+      var del = ev.target.closest('[data-cm-del]');
+      if (del) requestDeleteCuisine(del.getAttribute('data-cm-del'));
+    });
+    var input = $('#cm-input', modal);
+    if (input) input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addCuisineFromManager(); }
+    });
+  }
+
+  function closeCuisineManager() {
+    var m = $('#cuisine-modal');
+    if (m) m.remove();
+  }
+
+  /* 음식 종류 목록이 바뀌었을 때 화면 곳곳을 맞춘다 */
+  function afterCuisinesChanged() {
+    saveState();
+    refreshCuisineManager();
+    renderFilters();
+    renderSheet();
+    renderMap();
+    if (currentTab === 'settings') renderSettings();
+    if (draft) refreshCuisineChips();
+  }
+
+  function addCuisineFromManager() {
+    var input = $('#cm-input');
+    var res = addCuisine(input ? input.value : '');
+    if (!res.ok) {
+      if (res.reason === 'empty') toast('음식 종류를 적어 주세요');
+      else if (res.reason === 'dup') toast('이미 있는 음식 종류예요');
+      else toast('음식 종류가 너무 많아요 (최대 ' + CUISINE_LIST_MAX + '개)', 2600);
+      return;
+    }
+    if (input) input.value = '';
+    afterCuisinesChanged();
+    toast('‘' + res.name + '’ 음식 종류를 더했어요');
+    try { if (input) input.focus(); } catch (e) {}
+  }
+
+  function doDeleteCuisine(name) {
+    var res = deleteCuisine(name);
+    if (!res.ok) return;
+    afterCuisinesChanged();
+    toast(res.places
+      ? '‘' + res.removed + '’ 음식 종류를 지웠어요 · 장소 ' + res.places + '곳은 그대로 두고 표시만 비웠어요'
+      : '‘' + res.removed + '’ 음식 종류를 지웠어요', 2600);
+  }
+
+  function requestDeleteCuisine(name) {
+    var n = cuisineUsedCount(name);
+    if (!n) { doDeleteCuisine(name); return; }
+    confirmDialog('‘' + name + '’ 음식 종류를 지울까요?',
+      '이 종류를 쓰는 맛집 장소 ' + n + '곳은 <b>그대로 남고</b>, 음식 종류 표시만 비워요.<br>' +
+      '나중에 ‘기본값으로 복원’으로 되돌릴 수 있어요.',
+      '지우기', function () { doDeleteCuisine(name); }, true);
+  }
+
+  function restoreCuisinesFromManager() {
+    var added = restoreDefaultCuisines();
+    afterCuisinesChanged();
+    toast(added ? '기본 음식 종류 ' + added + '개를 다시 넣었어요' : '기본 음식 종류가 이미 다 있어요');
+  }
+
   function switchTab(name) {
     currentTab = name;
     $$('.tab').forEach(function (b) {
@@ -7374,11 +7671,34 @@
     var cuisinePills = $('#cuisine-pills');
     if (cuisinePills) {
       cuisinePills.addEventListener('click', function (ev) {
+        if (ev.target.closest('[data-cuisine-manage]')) { openCuisineManager(); return; }
         var b = ev.target.closest('[data-cuisine-filter]');
         if (!b) return;
         filterCuisine = b.getAttribute('data-cuisine-filter') || 'all';
         afterFilterChange();
       });
+    }
+
+    /* 상단 필터 칩 줄 — 가로 스크롤·확대 힌트·지도로 터치 샘기 방지 */
+    var filtersEl = $('#filters');
+    if (filtersEl) {
+      ['touchstart', 'touchmove', 'touchend'].forEach(function (evt) {
+        filtersEl.addEventListener(evt, function (ev) {
+          ev.stopPropagation();          // 지도(Leaflet)로 터치가 번지지 않게 — preventDefault 는 하지 않는다(스크롤 유지)
+        }, { passive: true });
+      });
+      // 데스크톱: 세로 마우스 휠을 가로 스크롤로 바꾼다
+      filtersEl.addEventListener('wheel', function (ev) {
+        var row = ev.target && ev.target.closest ? ev.target.closest('.pill-row') : null;
+        if (!row || row.scrollWidth <= row.clientWidth + 1) return;
+        if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+        row.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+      }, { passive: false });
+      $$('#filters .pill-row').forEach(function (row) {
+        row.addEventListener('scroll', updateChipOverflowHints, { passive: true });
+      });
+      updateChipOverflowHints();
     }
 
     var tripScreen = $('#trip-screen');
@@ -7433,6 +7753,7 @@
         var act = btn.getAttribute('data-s');
         if (act === 'export') exportData();
         else if (act === 'import') { var f = $('#file-import'); if (f) f.click(); }
+        else if (act === 'cuisines') openCuisineManager();
         else if (act === 'toggle-bnd') toggleLayers();
         else if (act === 'clear-bnd') clearBoundaries();
         else if (act === 'reset') resetAll();
@@ -7449,12 +7770,14 @@
 
     window.addEventListener('resize', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 140);
+      updateChipOverflowHints();
     });
     window.addEventListener('orientationchange', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 320);
     });
     window.addEventListener('pageshow', function () {
       if (map) setTimeout(function () { map.invalidateSize(); }, 120);
+      updateChipOverflowHints();
       setTimeout(function () { cloudResume(); }, 300);      // 홈 화면 앱으로 돌아올 때도 최신으로
       syncServerPlacesLater();                             // 비서가 담아 둔 곳도 같이 확인
       syncServerShoppingLater();                           // 비서가 넣어 둔 살 것도
@@ -7603,7 +7926,7 @@
         setDelay: function (ms) { NOM_DELAY = ms; },
         ui: {
           reset: function () {
-            state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
+            state = { version: 1, places: [], trips: [], shopping: [], cuisines: DEFAULT_CUISINES.slice(), settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
             filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterStar = false; filterCuisine = 'all'; filterChain = false;
           },
@@ -7633,6 +7956,7 @@
           renderMap: renderMap,
           renderBoundaries: renderBoundaries,
           renderFilters: renderFilters,
+          updateChipOverflowHints: updateChipOverflowHints,
           renderTrip: renderTrip,
           renderSettings: renderSettings,
           openEditor: openEditor,
@@ -7725,8 +8049,18 @@
           isType: isMenuType
         },
         cuisine: {
-          list: CUISINES,
-          clean: cleanCuisine
+          list: cuisines,
+          defaults: DEFAULT_CUISINES,
+          clean: cleanCuisine,
+          cleanList: cleanCuisineList,
+          add: addCuisine,
+          del: deleteCuisine,
+          used: cuisineUsedCount,
+          restoreDefaults: restoreDefaultCuisines,
+          open: openCuisineManager,
+          close: closeCuisineManager,
+          max: CUISINE_LIST_MAX,
+          maxLen: CUISINE_MAX
         },
         chain: {
           topLabel: CHAIN_TOP_LABEL,
