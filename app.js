@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.19';
+  var APP_VERSION = '1.1.20';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -69,6 +69,10 @@
     if (!p.length) return [];
     var cs = canonSido(p[0]);
     if (cs) p[0] = cs;
+    else {
+      var inf = sidoOfDistrict(p[0]);                 // '마포구 연남동' → ['서울시', '마포구', '연남동']
+      if (inf) p = [inf].concat(p.slice(0, 2));
+    }
     return p;
   }
   /* 자유 입력 문자열 → 동네 계층 배열들 (쉼표·줄바꿈·> 로 여러 개 한 번에) */
@@ -2309,6 +2313,44 @@
     '제주': '제주도', '제주도': '제주도', '제주특별자치도': '제주도'
   };
 
+  /* 시·군·구 이름 → 시·도 — 주소에 시·도가 빠졌거나(예: '마포구 성미산로 24')
+     region[0] 에 구·군 이름만 들어왔을 때 시·도 자리를 채운다 */
+  var SIDO_DISTRICTS = {
+    '서울시': '종로구,중구,용산구,성동구,광진구,동대문구,중랑구,성북구,강북구,도봉구,노원구,은평구,서대문구,마포구,양천구,강서구,구로구,금천구,영등포구,동작구,관악구,서초구,강남구,송파구,강동구',
+    '부산시': '중구,서구,동구,영도구,부산진구,동래구,남구,북구,해운대구,사하구,금정구,강서구,연제구,수영구,사상구,기장군',
+    '대구시': '중구,동구,서구,남구,북구,수성구,달서구,달성군,군위군',
+    '인천시': '중구,동구,미추홀구,연수구,남동구,부평구,계양구,서구,강화군,옹진군',
+    '광주시': '동구,서구,남구,북구,광산구',
+    '대전시': '동구,중구,서구,유성구,대덕구',
+    '울산시': '중구,남구,동구,북구,울주군',
+    '경기도': '수원시,성남시,의정부시,안양시,부천시,광명시,평택시,동두천시,안산시,고양시,과천시,구리시,남양주시,오산시,시흥시,군포시,의왕시,하남시,용인시,파주시,이천시,안성시,김포시,화성시,광주시,양주시,포천시,여주시,연천군,가평군,양평군',
+    '강원도': '춘천시,원주시,강릉시,동해시,태백시,속초시,삼척시,홍천군,횡성군,영월군,평창군,정선군,철원군,화천군,양구군,인제군,고성군,양양군',
+    '충청북도': '청주시,충주시,제천시,보은군,옥천군,영동군,증평군,진천군,괴산군,음성군,단양군',
+    '충청남도': '천안시,공주시,보령시,아산시,서산시,논산시,계룡시,당진시,금산군,부여군,서천군,청양군,홍성군,예산군,태안군',
+    '전북': '전주시,군산시,익산시,정읍시,남원시,김제시,완주군,진안군,무주군,장수군,임실군,순창군,고창군,부안군',
+    '전라남도': '목포시,여수시,순천시,나주시,광양시,담양군,곡성군,구례군,고흥군,보성군,화순군,장흥군,강진군,해남군,영암군,무안군,함평군,영광군,장성군,완도군,진도군,신안군',
+    '경상북도': '포항시,경주시,김천시,안동시,구미시,영주시,영천시,상주시,문경시,경산시,의성군,청송군,영양군,영덕군,청도군,고령군,성주군,칠곡군,예천군,봉화군,울진군,울릉군',
+    '경상남도': '창원시,진주시,통영시,사천시,김해시,밀양시,거제시,양산시,의령군,함안군,창녕군,고성군,남해군,하동군,산청군,함양군,거창군,합천군',
+    '제주도': '제주시,서귀포시'
+  };
+  var CITY_TO_SIDO = (function () {
+    var map = {};
+    Object.keys(SIDO_DISTRICTS).forEach(function (sd) {
+      SIDO_DISTRICTS[sd].split(',').forEach(function (name) {
+        if (!map[name]) map[name] = [];
+        if (map[name].indexOf(sd) < 0) map[name].push(sd);
+      });
+    });
+    return map;
+  })();
+  /* 구·군·시 이름 하나로 시·도를 알 수 있을 때만 돌려준다 (중구·서구처럼 여러 시·도에 있는 이름은 '') */
+  function sidoOfDistrict(name) {
+    var s = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    var list = CITY_TO_SIDO[s];
+    return (list && list.length === 1) ? list[0] : '';
+  }
+
   /* 나라 코드·영문 이름 → 한국어 나라 이름 (해외 장소의 1단계) */
   var COUNTRY_KO = {
     kr: '대한민국', jp: '일본', cn: '중국', tw: '대만', hk: '홍콩', mo: '마카오',
@@ -2416,9 +2458,11 @@
       if (!city && isCityLabel(t)) { city = t; continue; }
       if (!dong && isDongLabel(t)) { dong = t; continue; }
     }
+    if (!sido && city) sido = sidoOfDistrict(city);      // '마포구 성미산로 24' 처럼 시·도가 빠진 주소
     var bn = String(bndName == null ? '' : bndName).trim();
     if (isDongLabel(bn)) dong = bn;                     // 경계에서 받은 동네 이름이 더 정확하다
     else if (!city && isCityLabel(bn)) city = bn;
+    if (!sido && city) sido = sidoOfDistrict(city);
     return { sido: sido, city: city, dong: dong };
   }
 
@@ -2465,6 +2509,7 @@
     if (!b && isCityLabel(p.bndName)) b = p.bndName;
     var c = r.dong;
     if (!c && isDongLabel(p.bndName)) c = p.bndName;
+    if (!a && b) a = sidoOfDistrict(b);             // 구·군 이름만 있으면 시·도를 채운다
     if (b && a && b === a) b = '';                  // 같은 이름이 두 번 나오지 않게
     return { a: a, b: b, c: c };
   }
@@ -2479,6 +2524,11 @@
      (시/도가 어긋나면 주소 쪽을 믿는다 — 다른 동네로 옮겨 담은 경우) */
   function regionOfPlace(p) {
     var stored = cleanRegion(p && p.region);
+    // region[0] 에 시·도 없이 구·군 이름만 저장돼 있으면(예: ['마포구', '연남동']) 시·도를 앞에 채운다
+    if (stored.length && !canonSido(stored[0])) {
+      var inferredSido = sidoOfDistrict(stored[0]);
+      if (inferredSido) stored = [inferredSido].concat(stored.slice(0, 2));
+    }
     var derived = deriveRegion(p);
     if (!stored.length) return derived;
     if (!derived.length) return stored;
@@ -2655,6 +2705,34 @@
       nodes.map(regionNodeHtml).join('') + '</ul>';
   }
 
+  /* 범위 탭(국내/해외)에서는 최상위 래퍼 행(🇰🇷 국내 / ✈️ 해외)을 생략하고
+     그 아래 시·도·나라를 바로 최상위로 보여 준다.
+     경로 키(n.path)는 래퍼를 포함한 원래 모양 그대로 두어 펼침 상태·지도 확대가
+     전체 탭과 똑같이 동작한다 (화면의 단계 표시만 한 단계 당긴다). */
+  function regionViewTree(nodes, scope) {
+    if (scope !== 'kr' && scope !== 'intl') return nodes || [];
+    var out = [];
+    function cloneDown(n, depth) {
+      return {
+        label: n.label, depth: depth, path: n.path, top: n.top, count: n.count,
+        places: n.places,
+        kids: n.kids.map(function (k) { return cloneDown(k, depth + 1); })
+      };
+    }
+    (nodes || []).forEach(function (n) {
+      var tk = topKeyOfLabel(n.label);
+      if (tk === scope) {
+        if (n.places && n.places.length) out.push(cloneDown(n, 1));   // 래퍼에 바로 붙은 장소가 있으면(드묾) 그대로
+        n.kids.forEach(function (k) { out.push(cloneDown(k, 1)); });
+      } else if (tk === 'kr' || tk === 'intl') {
+        return;                                   // 다른 범위 갈래는 이 탭에서 숨긴다
+      } else {
+        out.push(cloneDown(n, 1));                // 🏪 체인점 · 전국 등
+      }
+    });
+    return out;
+  }
+
   /* 한 지역(경로)에 속한 지금 보이는 장소들 — 경로 맨 앞이 국내/해외면 그 갈래부터 본다 */
   function placesInRegion(path) {
     if (!path || !path.length) return [];
@@ -2820,13 +2898,13 @@
     return '지역 미정';
   }
 
-  /* 국내 장소의 시/도 이름 (지역 계층 → city 순서, 없으면 '') */
+  /* 국내 장소의 시/도 이름 (지역 계층 → city 순서, 없으면 '') — 시·도가 아니면 칩으로 올리지 않는다 */
   function stampSidoOf(p) {
     var r = regionOfPlace(p);
     var name = (r.length && r[0]) ? r[0] : '';
     if (!name) name = canonSido(p && p.city) || '';
     if (!name) return '';
-    return canonSido(name) || name;
+    return canonSido(name) || sidoOfDistrict(name) || '';
   }
 
   /* 국내 동네 키 — 시·도 › 시/군/구 › 동까지 붙여 하나로 센다 */
@@ -3082,7 +3160,7 @@
     if (countEl) countEl.textContent = vis.length + '곳';
     if (!vis.length) list.innerHTML = emptyListHtml();
     else if (sheetMode === 'all') list.innerHTML = vis.map(placeRowHtml).join('');
-    else list.innerHTML = regionTreeHtml(buildRegionTree(vis));
+    else list.innerHTML = regionTreeHtml(regionViewTree(buildRegionTree(vis), filterScope));
     renderSheetMode();
     renderStamp();
     renderBrand();
@@ -7597,6 +7675,7 @@
           topOfLabel: topKeyOfLabel,
           tree: buildRegionTree,
           html: regionTreeHtml,
+          view: regionViewTree,
           inRegion: placesInRegion,
           key: regionKey,
           pathTopKey: regionPathTopKey,
