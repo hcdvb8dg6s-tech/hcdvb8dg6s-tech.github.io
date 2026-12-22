@@ -658,6 +658,60 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 .star-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
 .star-chip .c-emoji{ color: var(--gold); }
 
+/* 🔁 또 갈 곳 · 추천 (목록 배지 · 필터 칩 · 상세/편집기 토글 · 공유 버튼) */
+.pill.cat-revisit[aria-selected="true"]{ background: var(--visited); border-color: var(--visited); color: #FFF8F1; }
+.pr-revisit{
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--visited-2);
+  background: rgba(196,102,60,.16);
+  vertical-align: 1px;
+}
+.detail-revisit{
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--visited-2);
+  background: rgba(196,102,60,.16);
+}
+.revisit-chip[aria-pressed="true"]{ background: rgba(196,102,60,.16); border-color: var(--visited); color: var(--visited-2); }
+.detail-revisit-row{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 2px;
+}
+.detail-revisit-row .chip{ height: 34px; padding: 0 11px; font-size: 12.5px; }
+.share-chip{ color: var(--visited-2); border-color: rgba(196,102,60,.30); background: rgba(246,228,216,.72); }
+.share-chip .c-emoji{ font-size: 12.5px; }
+.revisit-share-bar{ padding: 4px 6px 10px; }
+.revisit-share-btn{
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid rgba(196,102,60,.30);
+  background: var(--visited-bg);
+  color: var(--visited-2);
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: -.2px;
+  transition: transform .12s;
+}
+.revisit-share-btn:active{ transform: scale(.98); }
+.revisit-share-btn .rs-ico{ font-size: 14px; }
+.revisit-share-btn .rs-sub{ font-size: 11px; font-weight: 600; color: var(--ink-3); }
+
 .empty-list{
   padding: 22px 18px 26px;
   text-align: center;
