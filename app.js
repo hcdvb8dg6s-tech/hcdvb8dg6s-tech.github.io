@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.16';
+  var APP_VERSION = '1.1.17';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -34,6 +34,42 @@
     other:      { label: '기타',   emoji: '✨' }
   };
   var TYPE_ORDER = ['restaurant', 'spot', 'cafe', 'stay', 'shop', 'other'];
+
+  /* ── 먹을 메뉴 (맛집 · 카페 장소) ───────────────────────────
+     · 장소 하나에 menus: string[] 로 담는다 (예전 장소에는 없는 필드 — 없어도 그대로 동작)
+     · 쉼표 · 줄바꿈으로 여러 개를 한 번에 적을 수 있고, 겹치는 이름은 한 번만 */
+  var MENU_TYPES = { restaurant: 1, cafe: 1 };
+  var MENU_MAX_ITEMS = 80;
+  var MENU_ITEM_MAX = 60;
+  function isMenuType(t) { return !!MENU_TYPES[t]; }
+
+  /* ── 맛집 음식 종류 (선택) ───────────────────────────────
+     · 맛집(restaurant) 장소에만 cuisine 문자열로 담는다 (한식 · 일식 …)
+     · 고르지 않아도 괜찮다 — 비어 있으면 필드 자체를 두지 않는다 */
+  var CUISINES = ['한식', '일식', '중식', '양식', '분식', '아시안', '술집', '기타'];
+  var CUISINE_MAX = 20;
+  function cleanCuisine(v) {
+    var s = txt(v, CUISINE_MAX);
+    return CUISINES.indexOf(s) >= 0 ? s : '';
+  }
+  function cleanMenuList(raw) {
+    var arr = Array.isArray(raw) ? raw : (raw == null ? [] : [raw]);
+    var out = [], seen = {};
+    for (var i = 0; i < arr.length; i++) {
+      var chunks = String(arr[i] == null ? '' : arr[i]).split(/[\n\r,，、;；]+/);
+      for (var j = 0; j < chunks.length; j++) {
+        var m = chunks[j].replace(/\s+/g, ' ').trim();
+        if (!m) continue;
+        if (m.length > MENU_ITEM_MAX) m = m.slice(0, MENU_ITEM_MAX).trim();
+        var key = normName(m);
+        if (!key || seen[key]) continue;
+        seen[key] = 1;
+        out.push(m);
+        if (out.length >= MENU_MAX_ITEMS) return out;
+      }
+    }
+    return out;
+  }
 
   var CATS = {
     visited: { label: '다녀온 곳', short: '다녀온', sub: '실선 테두리로 표시' },
@@ -95,6 +131,8 @@
   var selectedId = null;
   var filterCat = 'all';
   var filterType = 'all';
+  var filterCuisine = 'all';         // 맛집 음식 종류 서브 필터 ('all' | 한식 | 일식 …)
+  var filterStar = false;            // ★ 꼭 갈 곳만 모아 보기 (다른 필터와 AND)
   var filterScope = 'all';           // 'all' | 'kr' | 'intl' — 지도·목록에 보여 줄 범위 (전체·국내·해외)
   var sheetExpanded = false;
   var currentTab = 'map';
@@ -286,6 +324,16 @@
       if (p.link != null) {
         var lk = safeLink(p.link);
         if (lk) p.link = lk; else delete p.link;   // 빈 값·쓸 수 없는 주소는 버림
+      }
+      if (p.menus != null) {
+        var pm = cleanMenuList(p.menus);
+        if (pm.length) p.menus = pm; else delete p.menus;   // 빈 목록은 필드를 두지 않음
+      }
+      if (p.starred === true || p.starred === 1 || p.starred === 'true') p.starred = true;
+      else delete p.starred;                                   // 별표 없음은 필드를 두지 않음 (없으면 false)
+      if (p.cuisine != null) {
+        var cu = cleanCuisine(p.cuisine);
+        if (cu) p.cuisine = cu; else delete p.cuisine;
       }
     });
     state.trips.forEach(function (t) {
@@ -1584,6 +1632,8 @@
       if (filterScope !== 'all' && regionTopKey(p) !== filterScope) return false;
       if (filterCat !== 'all' && p.category !== filterCat) return false;
       if (filterType !== 'all' && p.type !== filterType) return false;
+      if (filterCuisine !== 'all' && !(p.type === 'restaurant' && p.cuisine === filterCuisine)) return false;
+      if (filterStar && !p.starred) return false;
       return true;
     });
   }
@@ -1746,13 +1796,17 @@
     }
     var catBox = $('#cat-pills');
     if (catBox) {
+      var starN = state.places.filter(function (p) { return p.starred; }).length;
       catBox.innerHTML = CAT_FILTERS.map(function (pair) {
         var v = pair[0], label = pair[1];
         var on = filterCat === v;
         var dot = v === 'all' ? '' : '<span class="p-dot"></span>';
         return '<button class="pill cat-' + v + '" role="tab" type="button" aria-selected="' + on +
           '" data-cat-filter="' + v + '">' + dot + label + '</button>';
-      }).join('');
+      }).join('') +
+        '<button class="pill cat-star" role="tab" type="button" aria-selected="' + filterStar +
+          '" data-star-filter="1" aria-label="꼭 갈 곳만 모아 보기">★ 꼭 갈 곳' +
+          (starN ? ' ' + starN : '') + '</button>';
     }
     var typeBox = $('#type-pills');
     if (typeBox) {
@@ -1763,6 +1817,23 @@
         return '<button class="pill" role="tab" type="button" aria-selected="' + on +
           '" data-type-filter="' + v + '">' + em + label + '</button>';
       }).join('');
+    }
+    // 맛집 유형을 골랐을 때만 바로 얀에 음식 종류 서브 필터를 보여 준다
+    var cuBox = $('#cuisine-pills');
+    if (cuBox) {
+      if (filterType === 'restaurant') {
+        var cuOpts = [['all', '전체']].concat(CUISINES.map(function (c) { return [c, c]; }));
+        cuBox.innerHTML = cuOpts.map(function (pair) {
+          var v = pair[0], label = pair[1];
+          var on = filterCuisine === v;
+          return '<button class="pill" role="tab" type="button" aria-selected="' + on +
+            '" data-cuisine-filter="' + esc(v) + '">' + esc(label) + '</button>';
+        }).join('');
+        cuBox.classList.remove('hidden');
+      } else {
+        cuBox.innerHTML = '';
+        cuBox.classList.add('hidden');
+      }
     }
   }
 
@@ -2034,6 +2105,9 @@
   function regionKey(path) { return (path || []).join(REGION_SEP); }
 
   function placeOrder(a, b) {
+    // ★ 꼭 갈 곳(starred)이 항상 같은 묶음 안 맨 위 — 별표끼리·아니끼리는 기존 정렬 그대로
+    var sa = (a && a.starred) ? 1 : 0, sb = (b && b.starred) ? 1 : 0;
+    if (sa !== sb) return sb - sa;
     var da = a.date || '', db = b.date || '';
     if (da !== db) return db.localeCompare(da);
     return (b.createdAt || 0) - (a.createdAt || 0);
@@ -2455,10 +2529,29 @@
     return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
       '<div class="pr-emoji">' + t.emoji + '</div>' +
       '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
-      '<div class="pr-meta">' + esc(meta.join(' · ')) + '</div></div>' +
+      '<div class="pr-meta">' + (p.type === 'restaurant' && p.cuisine ? '<span class="pr-cuisine">' + esc(p.cuisine) + '</span> ' : '') +
+      esc(meta.join(' · ')) + '</div></div>' +
+      '<button class="pr-star' + (p.starred ? ' on' : '') + '" type="button" data-star-toggle="' + esc(p.id) + '"' +
+        ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
+        ' aria-label="' + (p.starred ? '꼭 갈 곳 별표 빼기' : '꼭 갈 곳으로 별표') + '">' +
+        (p.starred ? '★' : '☆') + '</button>' +
       '<div class="pr-side">' + lkMark + st +
       '<span class="pr-badge">' + (isWish ? '가고 싶은' : '다녀온') + '</span></div>' +
       '</li>';
+  }
+
+  /* ★ 꼭 갈 곳 별표 토글 — 저장하고 목록을 바로 다시 정렬한다 */
+  function togglePlaceStar(id) {
+    var p = findPlaceById(id);
+    if (!p) return false;
+    if (p.starred) delete p.starred; else p.starred = true;
+    p.updatedAt = Date.now();
+    saveState();
+    renderSheet();
+    if (filterStar) { renderMap(); fitScopeView(); }
+    refreshDetailIfOpen();
+    toast(p.starred ? '★ 꼭 갈 곳에 담았어요' : '별표를 뺐어요', 1800);
+    return !!p.starred;
   }
 
   function emptyListHtml() {
@@ -2474,7 +2567,8 @@
     var list = $('#place-list');
     if (!list) return;
     var vis = visiblePlaces().slice().sort(placeOrder);
-    var title = filterCat === 'visited' ? '다녀온 곳'
+    var title = filterStar ? '★ 꼭 갈 곳'
+      : filterCat === 'visited' ? '다녀온 곳'
       : filterCat === 'wish' ? '가고 싶은 곳' : '내 장소';
     var titleEl = $('#sheet-title');
     if (titleEl) titleEl.textContent = title;
@@ -2550,6 +2644,8 @@
       id: null, name: '', lat: null, lon: null,
       type: 'restaurant', category: 'wish',
       date: '', rating: 0, memo: '', link: '',
+      menus: [], menuInput: '',
+      starred: false, cuisine: '',
       boundaryId: null, bndName: '', bndLevel: '',
       addr: '', country: '', cc: '', city: '', candidates: null, addrObj: null
     };
@@ -2562,6 +2658,8 @@
         type: place.type || 'restaurant', category: place.category || 'visited',
         date: place.date || '', rating: place.rating || 0, memo: place.memo || '',
         link: place.link || '',
+        menus: Array.isArray(place.menus) ? place.menus.slice() : [], menuInput: '',
+        starred: !!place.starred, cuisine: place.cuisine || '',
         boundaryId: place.boundaryId || null,
         bndName: place.bndName || '', bndLevel: place.bndLevel || '',
         addr: place.addr || '', country: place.country || '',
@@ -2649,6 +2747,126 @@
     return html;
   }
 
+  /* 에디터의 ‘★ 꼭 갈 곳’ 별표 토글 */
+  function starChipInner(on) {
+    return '<span class="c-emoji">' + (on ? '★' : '☆') + '</span>' + (on ? '꼭 갈 곳' : '꼭 갈 곳으로 별표');
+  }
+  function starToggleHtml() {
+    var on = !!(draft && draft.starred);
+    return '<button class="chip star-chip" type="button" data-e="star" aria-pressed="' + on + '">' +
+      starChipInner(on) + '</button>';
+  }
+  function refreshStarChip() {
+    var modal = $('#editor-modal');
+    if (!modal || !draft) return;
+    var btn = modal.querySelector('[data-e="star"]');
+    if (!btn) return;
+    var on = !!draft.starred;
+    btn.setAttribute('aria-pressed', String(on));
+    btn.innerHTML = starChipInner(on);
+  }
+
+  /* ── 에디터의 ‘먹을 메뉴’ 칸 (맛집 · 카페일 때만) ─────────── */
+  function menuChipsHtml() {
+    var menus = (draft && Array.isArray(draft.menus)) ? draft.menus : [];
+    return menus.map(function (m, i) {
+      return '<button class="menu-chip" type="button" data-menu-remove="' + i + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">' +
+        '<span>' + esc(m) + '</span><span class="mc-x" aria-hidden="true">×</span></button>';
+    }).join('');
+  }
+
+  function menuFieldHtml() {
+    if (!draft || !isMenuType(draft.type)) return '';
+    return '<div class="field" id="e-menu-field">' +
+      '<span class="field-label">먹을 메뉴 <span class="field-opt">맛집 · 카페</span></span>' +
+      '<div class="e-menu-list" id="e-menu-list">' + menuChipsHtml() + '</div>' +
+      '<div class="search-row">' +
+        '<input class="input" id="e-menu-input" type="text" autocomplete="off" enterkeyhint="done" placeholder="' +
+          (draft.type === 'cafe' ? '예: 아인슈페너, 말차 라떼' : '예: 시그니처 파스타, 치즈 케이크') + '" value="' + esc(draft.menuInput || '') + '">' +
+        '<button class="btn-quiet" type="button" data-e="menu-add">추가</button>' +
+      '</div>' +
+      '<div class="lk-hint-row"><span class="lk-hint">쉼표로 구분하면 여러 개도 한 번에 담겨요. 뺄 메뉴는 눌러서 지우면 돼요.</span></div>' +
+      '</div>';
+  }
+
+  /* 유형을 바꿀 때 먹을 메뉴 칸을 켜고 끈다 (적어 둔 메뉴는 남아 있음) */
+  function syncMenuField() {
+    var modal = $('#editor-modal');
+    if (!modal || !draft) return;
+    var box = $('#e-menu-field');
+    var want = isMenuType(draft.type);
+    if (want && !box) {
+      var dateField = $('#e-date-field');
+      if (dateField) dateField.insertAdjacentHTML('beforebegin', menuFieldHtml());
+    } else if (!want && box) {
+      box.remove();
+    }
+  }
+
+  /* ── 에디터의 ‘음식 종류 (선택)’ 칩 — 맛집(restaurant)일 때만 ── */
+  function cuisineChipsHtml() {
+    var cur = draft && draft.cuisine ? draft.cuisine : '';
+    var html = '<button class="chip cuisine-chip" type="button" data-cuisine-chip="" aria-pressed="' + (!cur) + '">선택 안 함</button>';
+    CUISINES.forEach(function (c) {
+      html += '<button class="chip cuisine-chip" type="button" data-cuisine-chip="' + esc(c) + '" aria-pressed="' + (cur === c) + '">' + esc(c) + '</button>';
+    });
+    return html;
+  }
+
+  function cuisineFieldHtml() {
+    if (!draft || draft.type !== 'restaurant') return '';
+    return '<div class="field" id="e-cuisine-field">' +
+      '<span class="field-label">음식 종류 <span class="field-opt">선택</span></span>' +
+      '<div class="chips" id="e-cuisine-chips">' + cuisineChipsHtml() + '</div>' +
+      '</div>';
+  }
+
+  function syncCuisineField() {
+    var modal = $('#editor-modal');
+    if (!modal || !draft) return;
+    var box = $('#e-cuisine-field');
+    var want = draft.type === 'restaurant';
+    if (want && !box) {
+      var dateField = $('#e-date-field');
+      if (dateField) dateField.insertAdjacentHTML('beforebegin', cuisineFieldHtml());
+    } else if (!want && box) {
+      box.remove();
+    }
+  }
+
+  function refreshCuisineChips() {
+    var box = $('#e-cuisine-chips');
+    if (box) box.innerHTML = cuisineChipsHtml();
+  }
+
+  function addMenuFromEditor() {
+    if (!draft) return;
+    var input = $('#e-menu-input');
+    if (!input) return;
+    var add = cleanMenuList(input.value);
+    if (!add.length) { toast('메뉴를 적어 주세요'); return; }
+    var cur = cleanMenuList(draft.menus || []);
+    add.forEach(function (m) {
+      if (!cur.some(function (x) { return normName(x) === normName(m); })) cur.push(m);
+    });
+    draft.menus = cleanMenuList(cur);
+    draft.menuInput = '';
+    input.value = '';
+    var list = $('#e-menu-list');
+    if (list) list.innerHTML = menuChipsHtml();
+    try { input.focus(); } catch (e) {}
+  }
+
+  function removeMenuFromEditor(idx) {
+    if (!draft) return;
+    var cur = cleanMenuList(draft.menus || []);
+    if (idx < 0 || idx >= cur.length) return;
+    cur.splice(idx, 1);
+    draft.menus = cur;
+    var list = $('#e-menu-list');
+    if (list) list.innerHTML = menuChipsHtml();
+  }
+
   function renderEditor() {
     var root = $('#modal-root');
     if (!root || !draft) return;
@@ -2694,7 +2912,9 @@
               '<span class="field-label">유형</span>' +
               '<div class="chips">' + typeChips + '</div>' +
             '</div>' +
-            '<div class="field">' +
+            menuFieldHtml() +
+            cuisineFieldHtml() +
+            '<div class="field" id="e-date-field">' +
               '<label for="e-date" id="e-date-label">' +
                 (draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날') + '</label>' +
               '<input class="input" id="e-date" type="date" value="' + esc(draft.date) + '">' +
@@ -2702,6 +2922,10 @@
             '<div class="field">' +
               '<span class="field-label">별점</span>' +
               '<div class="stars" id="e-stars">' + starsEditorHtml() + '</div>' +
+            '</div>' +
+            '<div class="field">' +
+              '<span class="field-label">꼭 갈 곳</span>' +
+              '<div class="chips">' + starToggleHtml() + '</div>' +
             '</div>' +
             '<div class="field" style="margin-bottom:4px">' +
               '<label for="e-memo">메모</label>' +
@@ -2743,6 +2967,8 @@
     $$('#editor-modal [data-type]').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-type') === draft.type));
     });
+    syncMenuField();
+    syncCuisineField();
   }
 
   function refreshStars() {
@@ -2764,6 +2990,17 @@
         else if (act === 'pickmap') startPick();
         else if (act === 'bnd-change') openCandidatePicker();
         else if (act === 'bnd-retry') retryBoundary();
+        else if (act === 'menu-add') addMenuFromEditor();
+        else if (act === 'star') { draft.starred = !draft.starred; refreshStarChip(); }
+        return;
+      }
+      var menuRem = ev.target.closest('[data-menu-remove]');
+      if (menuRem) { removeMenuFromEditor(+menuRem.getAttribute('data-menu-remove')); return; }
+      var cuEl = ev.target.closest('[data-cuisine-chip]');
+      if (cuEl) {
+        var cv = cuEl.getAttribute('data-cuisine-chip') || '';
+        draft.cuisine = draft.cuisine === cv ? '' : cv;
+        refreshCuisineChips();
         return;
       }
       var catEl = ev.target.closest('[data-cat]');
@@ -2788,6 +3025,17 @@
         if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
       });
     }
+
+    // 먹을 메뉴 칸 — 친 내용을 기억하고, Enter 로 바로 담는다
+    modal.addEventListener('input', function (ev) {
+      if (ev.target && ev.target.id === 'e-menu-input' && draft) draft.menuInput = ev.target.value;
+    });
+    modal.addEventListener('keydown', function (ev) {
+      if (ev.target && ev.target.id === 'e-menu-input' && ev.key === 'Enter') {
+        ev.preventDefault();
+        addMenuFromEditor();
+      }
+    });
 
     var lk = $('#e-link');
     if (lk) {
@@ -3131,6 +3379,13 @@
     if (dateEl) draft.date = dateEl.value;
     if (memoEl) draft.memo = memoEl.value.trim();
     if (linkEl) draft.link = linkEl.value;
+    // 메뉴 칸에 아직 ‘추가’를 안 누르고 적어 둔 게 있으면 함께 담는다
+    var menuEl = $('#e-menu-input');
+    if (menuEl && isMenuType(draft.type)) {
+      var leftover = cleanMenuList(menuEl.value);
+      if (leftover.length) draft.menus = cleanMenuList((draft.menus || []).concat(leftover));
+      draft.menuInput = '';
+    }
 
     if (!draft.name) { toast('장소 이름을 적어 주세요'); if (nameEl) nameEl.focus(); return; }
     if (draft.lat == null || draft.lon == null) { toast('위치를 먼저 골라 주세요'); return; }
@@ -3147,6 +3402,15 @@
     var payload = {};
     PLACE_FIELDS.forEach(function (k) { payload[k] = draft[k]; });
     if (!payload.link) delete payload.link;     // 링크 없음은 필드 자체를 두지 않음
+    if (isMenuType(draft.type)) {
+      var pm = cleanMenuList(draft.menus);
+      if (pm.length) payload.menus = pm;       // 메뉴 없음은 필드 자체를 두지 않음
+    }
+    if (draft.starred) payload.starred = true;  // 별표 없음은 필드 자체를 두지 않음
+    if (draft.type === 'restaurant') {
+      var cu = cleanCuisine(draft.cuisine);
+      if (cu) payload.cuisine = cu;             // 음식 종류는 선택 — 없으면 필드를 두지 않음
+    }
     payload.updatedAt = now;
 
     var before = draft.id
@@ -3159,6 +3423,9 @@
       if (i >= 0) {
         var merged = Object.assign({}, state.places[i], payload);
         if (!payload.link) delete merged.link;
+        if (isMenuType(draft.type) && !payload.menus) delete merged.menus;   // 맛집·카페에서 메뉴를 다 뺐을 때
+        if (!payload.starred) delete merged.starred;                         // 별표를 뺐을 때
+        if (draft.type === 'restaurant' && !payload.cuisine) delete merged.cuisine;  // 음식 종류를 비웠을 때
         merged.serverOwned = false;      // 지유가 직접 고쳤으니 비서 쪽 내용으로 덮지 않는다
         state.places[i] = merged;
         saved = merged;
@@ -3289,6 +3556,11 @@
     if (!p.region.length) delete p.region;
     var link = normalizeLink(raw.link);        // http(s) 만 — javascript: 등은 버림
     if (link) p.link = link;
+    var menus = cleanMenuList(raw.menus);
+    if (menus.length && isMenuType(p.type)) p.menus = menus;
+    var cu = cleanCuisine(raw.cuisine);
+    if (cu && p.type === 'restaurant') p.cuisine = cu;
+    if (raw.starred === true || raw.starred === 1 || raw.starred === 'true') p.starred = true;
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || ''))) {
       var dt = parseISO(raw.date);
       if (dt && isoOf(dt) === raw.date) p.date = raw.date;      // 2026-13-99 같은 값은 버림
@@ -3509,10 +3781,138 @@
   /* ============================================================
      8. 장소 상세
      ============================================================ */
+  var detailPlaceId = null;      // 지금 열린 장소 상세의 장소 id (없으면 null)
+
+  /* 장소 상세의 ‘먹을 메뉴’ 칸 — 맛집 · 카페에만 보인다 */
+  function detailMenusHtml(p) {
+    if (!isMenuType(p.type)) return '';
+    var menus = cleanMenuList(p.menus);
+    var rows = menus.map(function (m, i) {
+      return '<li class="menu-item"><span class="menu-name">' + esc(m) + '</span>' +
+        '<button class="menu-del" type="button" data-menu-del="' + i + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">×</button></li>';
+    }).join('');
+    return '<div class="detail-section menu-section" id="detail-menus">' +
+      '<div class="ds-head"><span class="ds-title">' + (p.type === 'cafe' ? '☕' : '🍽️') + ' 먹을 메뉴</span>' +
+        (menus.length ? '<span class="ds-count">' + menus.length + '개</span>' : '') + '</div>' +
+      (menus.length ? '<ul class="menu-list">' + rows + '</ul>'
+        : '<div class="ds-empty">아직 적은 메뉴가 없어요. 아래에서 바로 담아 보세요.</div>') +
+      '<div class="add-row">' +
+        '<input class="input" id="detail-menu-input" type="text" autocomplete="off" enterkeyhint="done" placeholder="' +
+          (p.type === 'cafe' ? '예: 아인슈페너, 말차 라떼' : '예: 시그니처 파스타, 치즈 케이크') + '">' +
+        '<button class="btn-quiet" type="button" data-p="menu-add">추가</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* 장소 상세의 ‘살 것 품목’ 칸 — 쇼핑 장소에만 보인다 (state.shopping 이 원본) */
+  function detailShopHtml(p) {
+    if (p.type !== 'shop') return '';
+    var items = shopList().filter(function (it) { return it.placeId === p.id; }).sort(shopItemOrder);
+    var left = items.filter(function (it) { return !it.done; }).length;
+    var count = items.length ? items.length + '개' + (left ? ' · ' + left + '개 남음' : ' · 모두 샀어요') : '';
+    var rows = items.map(function (it) {
+      var meta = [it.qty, it.memo ? shortName(it.memo) : ''].filter(Boolean);
+      return '<li class="lsi' + (it.done ? ' is-done' : '') + '" data-lsi="' + esc(it.id) + '">' +
+        '<button class="shop-check" type="button" data-p-shop-check="' + esc(it.id) + '"' +
+          ' aria-pressed="' + (it.done ? 'true' : 'false') + '"' +
+          ' aria-label="' + (it.done ? '구매 완료 취소' : '구매 완료로 표시') + '">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7"/></svg></button>' +
+        '<span class="lsi-main"><span class="lsi-name">' + esc(it.name) + '</span>' +
+          (meta.length ? '<span class="lsi-meta">' + esc(meta.join(' · ')) + '</span>' : '') +
+        '</span>' +
+        '<button class="lsi-del" type="button" data-p-shop-del="' + esc(it.id) + '" aria-label="' + esc(it.name) + ' 살 것에서 지우기">×</button>' +
+      '</li>';
+    }).join('');
+    return '<div class="detail-section shop-link-section" id="detail-shop">' +
+      '<div class="ds-head"><span class="ds-title">🛍️ 살 것 품목</span>' +
+        (count ? '<span class="ds-count">' + esc(count) + '</span>' : '') + '</div>' +
+      (items.length ? '<ul class="lsi-list">' + rows + '</ul>'
+        : '<div class="ds-empty">아직 담은 살 것이 없어요. 아래에서 바로 담으면 ‘살 것’ 탭에도 들어가요.</div>') +
+      '<div class="add-row">' +
+        '<input class="input" id="detail-shop-input" type="text" autocomplete="off" enterkeyhint="done" placeholder="살 것 품목 추가 (예: 립밤, 향수)">' +
+        '<button class="btn-quiet" type="button" data-p="shop-add">추가</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* 상세 모달이 열려 있으면 새 내용으로 다시 그린다 (스크롤 위치 유지) */
+  function refreshDetailIfOpen() {
+    if (!detailPlaceId) return;
+    var modal = $('#detail-modal');
+    if (!modal) return;
+    var body = modal.querySelector('.modal-body');
+    var top = body ? body.scrollTop : 0;
+    var id = detailPlaceId;
+    openPlaceDetail(id);
+    var nb = document.querySelector('#detail-modal .modal-body');
+    if (nb) nb.scrollTop = top;
+  }
+
+  function addPlaceMenus(p) {
+    var input = $('#detail-menu-input');
+    if (!input) return;
+    var add = cleanMenuList(input.value);
+    if (!add.length) { toast('메뉴를 적어 주세요'); return; }
+    var cur = cleanMenuList(p.menus);
+    add.forEach(function (m) {
+      if (!cur.some(function (x) { return normName(x) === normName(m); })) cur.push(m);
+    });
+    p.menus = cleanMenuList(cur);
+    p.updatedAt = Date.now();
+    saveState();
+    refreshDetailIfOpen();
+    toast(add.length === 1
+      ? '‘' + shortName(add[0]) + '’' + objParticle(add[0]) + ' 메뉴에 담았어요'
+      : '메뉴 ' + add.length + '개를 담았어요', 1800);
+  }
+
+  function removePlaceMenu(p, idx) {
+    var cur = cleanMenuList(p.menus);
+    if (idx < 0 || idx >= cur.length) return;
+    cur.splice(idx, 1);
+    if (cur.length) p.menus = cur; else delete p.menus;
+    p.updatedAt = Date.now();
+    saveState();
+    refreshDetailIfOpen();
+    toast('메뉴를 뺐어요');
+  }
+
+  /* 쇼핑 장소 상세에서 바로 살 것 품목을 담는다 → state.shopping 에 들어가고 살 것 탭에도 바뀜 */
+  function addShopFromDetail(p) {
+    var input = $('#detail-shop-input');
+    if (!input) return;
+    var names = cleanMenuList(input.value);
+    if (!names.length) { toast('살 것 품목을 적어 주세요'); return; }
+    var reg = shopPlaceRegion(p);
+    var now = Date.now();
+    var added = [];
+    names.forEach(function (name) {
+      var it = cleanShopItem({
+        name: name, shop: p.name, country: reg.country, city: reg.city,
+        scope: reg.scope, placeId: p.id
+      });
+      if (!it) return;
+      it.id = uid('s');
+      it.createdAt = now; it.updatedAt = now;
+      it.serverOwned = false;
+      shopList().push(it);
+      added.push(it);
+    });
+    if (!added.length) return;
+    openShopPath(added[added.length - 1]);
+    saveShop();
+    renderShop();
+    refreshDetailIfOpen();
+    toast(added.length === 1
+      ? '‘' + shortName(added[0].name) + '’' + objParticle(added[0].name) + ' 살 것에 담았어요'
+      : '살 것 ' + added.length + '개를 담았어요', 2200);
+  }
+
   function openPlaceDetail(id) {
     var p = state.places.filter(function (x) { return x.id === id; })[0];
     if (!p) return;
     selectedId = id;
+    detailPlaceId = id;
     setTimeout(renderMarkers, 0);
 
     var t = TYPES[p.type] || TYPES.other;
@@ -3553,8 +3953,13 @@
           '<div class="detail-top">' +
             '<div class="detail-emoji' + (isWish ? ' wish' : '') + '">' + t.emoji + '</div>' +
             '<div><div class="detail-name">' + esc(p.name) + '</div>' +
-              '<div class="detail-sub">' + t.label + ' · ' +
-              (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
+              '<div class="detail-sub">' + t.label +
+              (p.type === 'restaurant' && p.cuisine ? ' <span class="detail-cuisine">' + esc(p.cuisine) + '</span>' : '') +
+              ' · ' + (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
+            '<button class="detail-star' + (p.starred ? ' on' : '') + '" type="button" data-p="star"' +
+              ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
+              ' aria-label="' + (p.starred ? '꼭 갈 곳 별표 빼기' : '꼭 갈 곳으로 별표') + '">' +
+              (p.starred ? '★' : '☆') + '</button>' +
           '</div>' +
           '<div class="detail-meta">' +
             rows.map(function (r) {
@@ -3562,6 +3967,8 @@
                 '<span class="v">' + r[1] + '</span></div>';
             }).join('') +
           '</div>' +
+          detailMenusHtml(p) +
+          detailShopHtml(p) +
           linkHtml +
           (!p.boundaryId || !b
             ? '<button class="link-btn" type="button" data-p="rebnd">이 장소의 경계 다시 찾기 →</button>'
@@ -3576,11 +3983,20 @@
     var modal = $('#detail-modal');
     modal.addEventListener('click', function (ev) {
       if (ev.target === modal) { closeDetail(); return; }
+      var menuDel = ev.target.closest('[data-menu-del]');
+      if (menuDel) { removePlaceMenu(p, +menuDel.getAttribute('data-menu-del')); return; }
+      var shopChk = ev.target.closest('[data-p-shop-check]');
+      if (shopChk) { toggleShopDone(shopChk.getAttribute('data-p-shop-check')); return; }
+      var shopDel = ev.target.closest('[data-p-shop-del]');
+      if (shopDel) { deleteShopItem(shopDel.getAttribute('data-p-shop-del')); return; }
       var btn = ev.target.closest('[data-p]');
       if (!btn) return;
       var act = btn.getAttribute('data-p');
       if (act === 'close') closeDetail();
       else if (act === 'edit') { closeDetail(); openEditor(p); }
+      else if (act === 'star') togglePlaceStar(p.id);
+      else if (act === 'menu-add') addPlaceMenus(p);
+      else if (act === 'shop-add') addShopFromDetail(p);
       else if (act === 'del') {
         confirmDialog('이 장소를 삭제할까요?', esc(p.name), '삭제', function () {
           // 비서가 담아 준 곳을 지우면, 앱을 다시 열어도 places.json 에서 또 들어오지 않게 기억해 둔다
@@ -3589,11 +4005,14 @@
             if (state.dismissed.indexOf(p.srcId) < 0) state.dismissed.push(p.srcId);
           }
           state.places = state.places.filter(function (x) { return x.id !== p.id; });
+          // 이 장소에 연결해 둔 살 것은 연결만 끊는다 (품목·매장 이름은 그대로 남는다)
+          var unlinked = unlinkPlaceFromShopping(p.id);
           saveState();
           closeDetail();
           selectedId = null;
           renderSheet();
           renderMap();
+          if (unlinked) renderShop();
           if (currentTab === 'trip') renderTrip();
           toast('삭제했어요');
         }, true);
@@ -3601,9 +4020,19 @@
         refetchBoundary(p);
       }
     });
+
+    var menuInput = $('#detail-menu-input');
+    if (menuInput) menuInput.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addPlaceMenus(p); }
+    });
+    var shopInput = $('#detail-shop-input');
+    if (shopInput) shopInput.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addShopFromDetail(p); }
+    });
   }
 
   function closeDetail() {
+    detailPlaceId = null;
     var root = $('#modal-root');
     if (root) root.innerHTML = '';
   }
@@ -4026,6 +4455,8 @@
     if (it.shop && (normName(it.shop) === normName(it.city) || normName(it.shop) === normName(it.country))) it.shop = '';
     var lk = safeLink(raw.link != null ? raw.link : raw.url);
     if (lk) it.link = lk;
+    var pid = txt(raw.placeId, 40);
+    if (pid) it.placeId = pid;                 // 연결한 쇼핑 장소 (state.places 의 id) — 없으면 그대로 안 붙임
     it.scope = shopScopeKey(it, raw.scope != null ? raw.scope : raw.cc);
     // cc 는 scope 판정에만 쓰고 저장하지 않는다 (scope 하나로 충분)
     return it;
@@ -4047,6 +4478,33 @@
     var list = shopList();
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
+  }
+
+  /* 장소 id 로 장소 찾기 (연결된 살 것 · 쇼핑 장소 상세용) */
+  function findPlaceById(id) {
+    if (!id) return null;
+    for (var i = 0; i < state.places.length; i++) if (state.places[i].id === id) return state.places[i];
+    return null;
+  }
+
+  /* 쇼핑 장소의 지역을 살 것의 국내/해외 › 나라·시/도 › 도시 자리에 맞게 뽑는다 */
+  function shopPlaceRegion(p) {
+    var reg = (p && Array.isArray(p.region)) ? p.region : [];
+    var scope = shopScopeKey({ cc: p && p.cc, country: p && p.country });
+    if (scope === 'kr') {
+      return { scope: 'kr', country: reg[0] || (p && p.city) || '대한민국', city: reg[1] || '' };
+    }
+    return { scope: 'intl', country: (p && p.country) || reg[0] || '', city: (p && p.city) || reg[1] || '' };
+  }
+
+  /* 연결된 쇼핑 장소가 지위졌을 때 품목의 연결만 끊는다 (매장 이름 등은 그대로 남김) */
+  function unlinkPlaceFromShopping(placeId) {
+    if (!placeId) return 0;
+    var n = 0;
+    shopList().forEach(function (it) {
+      if (it.placeId === placeId) { delete it.placeId; n++; }
+    });
+    return n;
   }
 
   /* 살 것 하나를 저장하고 화면·배지·클라우드를 맞춘다 */
@@ -4077,6 +4535,8 @@
       if (!link) { toast('링크 주소를 확인해 주세요 · http/https 주소만 담아요'); return null; }
     }
     var now = Date.now();
+    var placeSel = $('#sh-place');
+    var placeId = placeSel ? txt(placeSel.value, 40) : txt(base && base.placeId, 40);
     var it = {
       id: (base && base.id) || uid('s'),
       name: name,
@@ -4092,6 +4552,7 @@
       updatedAt: now,
       serverOwned: false                  // 지유가 직접 적은 품목 — 비서 쪽 내용으로 덮지 않는다
     };
+    if (placeId) it.placeId = placeId;
     if (it.city && normName(it.city) === normName(it.country)) it.city = '';
     if (it.shop && (normName(it.shop) === normName(it.city) || normName(it.shop) === normName(it.country))) it.shop = '';
     if (base && base.srcId) it.srcId = base.srcId;
@@ -4192,6 +4653,10 @@
   function shopItemRowHtml(it, parentLabel) {
     var up = normName(parentLabel || '');
     var meta = [];
+    var linkedPlace = it.placeId ? findPlaceById(it.placeId) : null;
+    if (linkedPlace) {
+      meta.push('<span class="si-place" data-shop-place="' + esc(linkedPlace.id) + '" title="장소 상세 보기">🛍️ ' + esc(shortName(linkedPlace.name)) + '</span>');
+    }
     if (it.shop && normName(it.shop) !== up) meta.push('<span class="si-shop">' + esc(it.shop) + '</span>');
     var where = [it.country, it.city].filter(Boolean).join(' · ');
     if (where && normName(where) !== up) meta.push('<span>' + esc(where) + '</span>');
@@ -4313,10 +4778,47 @@
   }
 
   /* ── 편집기 (추가 · 수정 · 삭제) ─────────────────────────── */
+  function shopPlaceLabel(p) {
+    var reg = Array.isArray(p.region) ? p.region : [];
+    var where = reg.length ? reg[reg.length - 1] : (p.city || '');
+    return p.name + (where && normName(where) !== normName(p.name) ? ' · ' + where : '');
+  }
+
+  /* 살 것 편집기의 ‘쇼핑 장소 선택’ 목록 — 쇼핑 유형으로 저장한 장소만 */
+  function shopPlaceOptionsHtml(selectedId) {
+    var shops = state.places.filter(function (p) { return p.type === 'shop'; });
+    shops.sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'ko'); });
+    var html = '<option value="">선택 안 함 · 직접 입력</option>';
+    var found = false;
+    shops.forEach(function (p) {
+      if (p.id === selectedId) found = true;
+      html += '<option value="' + esc(p.id) + '"' + (p.id === selectedId ? ' selected' : '') + '>' +
+        esc(shopPlaceLabel(p)) + '</option>';
+    });
+    if (selectedId && !found) {
+      var cur = findPlaceById(selectedId);
+      if (cur) html += '<option value="' + esc(cur.id) + '" selected>' + esc(shopPlaceLabel(cur)) + '</option>';
+    }
+    return html;
+  }
+
+  function shopPlaceHintHtml(placeId) {
+    var lp = findPlaceById(placeId);
+    if (lp) {
+      return '<span class="lk-hint is-ok">🛍️ ‘' + esc(lp.name) + '’ 상세 화면에도 이 품목이 함께 보여요</span>';
+    }
+    var n = state.places.filter(function (p) { return p.type === 'shop'; }).length;
+    return '<span class="lk-hint">' + (n
+      ? '쇼핑 장소를 고르면 그 장소 상세 화면에도 이 품목이 함께 보여요.'
+      : '쇼핑 유형으로 저장한 장소가 생기면 여기서 연결할 수 있어요.') + '</span>';
+  }
+
   function openShopEditor(item) {
     var it = item || null;
     var root = $('#modal-root');
     if (!root) return;
+    detailPlaceId = null;
+    var linkedId = it && it.placeId ? it.placeId : '';
     shopScopeState = it ? shopScopeKey(it, it.scope) : (shopScope === 'all' ? 'kr' : shopScope);
     var countries = knownShopValues('country');
     var cities = knownShopValues('city');
@@ -4344,7 +4846,10 @@
             '<div class="field"><label for="sh-city">도시·동네 <span class="field-opt">선택</span></label>' +
               '<input class="input" id="sh-city" type="text" list="dl-sh-city" placeholder="도쿄 · 시부야" ' +
                 'value="' + esc(it ? it.city : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
-          '</div>' +          '<div class="field"><label for="sh-shop">매장·사는 곳 <span class="field-opt">선택</span></label>' +
+          '</div>' +          '<div class="field"><label for="sh-place">쇼핑 장소에 연결 <span class="field-opt">선택</span></label>' +
+            '<select class="input select-input" id="sh-place">' + shopPlaceOptionsHtml(linkedId) + '</select>' +
+            '<div class="lk-hint-row" id="sh-place-hint">' + shopPlaceHintHtml(linkedId) + '</div></div>' +
+          '<div class="field"><label for="sh-shop">매장·사는 곳 <span class="field-opt">선택</span></label>' +
             '<input class="input" id="sh-shop" type="text" list="dl-sh-shop" placeholder="돈키호테 · 드럭스토어 · 약국" ' +
               'value="' + esc(it ? it.shop : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
           '<div class="field"><label for="sh-name">품목명</label>' +
@@ -4370,6 +4875,32 @@
     var modal = $('#shop-modal');
     if (!modal) return;
     var nameInput = $('#sh-name');
+    var placeSel = $('#sh-place');
+    if (placeSel) {
+      placeSel.addEventListener('change', function () {
+        var lp = findPlaceById(placeSel.value);
+        var hint = $('#sh-place-hint');
+        if (hint) hint.innerHTML = shopPlaceHintHtml(placeSel.value);
+        if (!lp) return;
+        // 비어 있는 칸만 장소에 맞춰 채운다 (지유가 적어 둔 값은 그대로 둠)
+        var shopEl = $('#sh-shop');
+        if (shopEl && !shopEl.value.trim()) shopEl.value = lp.name;
+        var reg = shopPlaceRegion(lp);
+        var filledCountry = false;
+        var cEl = $('#sh-country');
+        if (cEl && !cEl.value.trim() && reg.country) { cEl.value = reg.country; filledCountry = true; }
+        var cityEl = $('#sh-city');
+        if (cityEl && !cityEl.value.trim() && reg.city) cityEl.value = reg.city;
+        if (filledCountry && reg.scope !== shopScopeState) {
+          shopScopeState = reg.scope;
+          $$('[data-shscope]', modal).forEach(function (b) {
+            var on = b.getAttribute('data-shscope') === shopScopeState;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', String(on));
+          });
+        }
+      });
+    }
     modal.addEventListener('click', function (ev) {
       if (ev.target === modal) { modal.remove(); return; }
       var seg = ev.target.closest('[data-shscope]');
@@ -4421,7 +4952,7 @@
 
   function deleteShopItem(id) {
     var it = findShopItem(id);
-    if (!it) { var m = $('#shop-modal'); if (m) m.remove(); return; }
+    if (!it) { var m = $('#shop-modal'); if (m) m.remove(); refreshDetailIfOpen(); return; }
     confirmDialog('이 살 것을 지울까요?', '‘' + esc(it.name) + '’' + objParticle(it.name) + ' 리스트에서 지웁니다.', '삭제', function () {
       state.shopping = shopList().filter(function (x) { return x.id !== id; });
       if (it.srcId) {
@@ -4432,6 +4963,7 @@
       if (m) m.remove();
       saveShop();
       renderShop();
+      refreshDetailIfOpen();
       toast('살 것을 지웠어요');
     }, true);
   }
@@ -4444,6 +4976,7 @@
     it.updatedAt = Date.now();
     saveShop();
     renderShop();
+    refreshDetailIfOpen();
     toast(it.done ? '‘' + shortName(it.name) + '’ 샀어요 · 구매 완료에 담았어요' : '‘' + shortName(it.name) + '’ 다시 살 것에 담았어요', 2000);
     return it.done;
   }
@@ -5490,7 +6023,7 @@
   var serverSyncReady = false;        // 첫 클라우드 복원 판단이 끝나기 전에는 건드리지 않는다
   var serverBndTried = {};            // 이번에 앱을 열어 둔 동안 경계 조회를 시도한 장소
   var SERVER_FIELDS = ['name', 'type', 'category', 'addr', 'memo', 'link',
-    'date', 'rating', 'country', 'cc', 'city', 'region'];
+    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starred', 'cuisine'];
   /* 배열(region)은 빈 값 판정을 따로 한다 */
   function serverFieldEmpty(v) {
     if (v === undefined || v === null || v === '') return true;
@@ -5883,6 +6416,8 @@
     var list = $('#place-list');
     if (list) {
       list.addEventListener('click', function (ev) {
+        var starBtn = ev.target.closest('[data-star-toggle]');
+        if (starBtn) { togglePlaceStar(starBtn.getAttribute('data-star-toggle')); return; }
         var regionRow = ev.target.closest('.region-row');
         if (regionRow) { toggleRegionRow(regionRow); return; }
         var row = ev.target.closest('.place-row');
@@ -5920,6 +6455,17 @@
     var catPills = $('#cat-pills');
     if (catPills) {
       catPills.addEventListener('click', function (ev) {
+        var sb = ev.target.closest('[data-star-filter]');
+        if (sb) {
+          filterStar = !filterStar;
+          selectedId = null;
+          renderFilters();
+          renderSheet();
+          renderMap();
+          fitScopeView();
+          if (sheetExpanded) setSheet(false);
+          return;
+        }
         var b = ev.target.closest('[data-cat-filter]');
         if (!b) return;
         filterCat = b.getAttribute('data-cat-filter');
@@ -5932,6 +6478,17 @@
         var b = ev.target.closest('[data-type-filter]');
         if (!b) return;
         filterType = b.getAttribute('data-type-filter');
+        if (filterType !== 'restaurant') filterCuisine = 'all';   // 맛집 밖으로 나가면 음식 종류 필터를 되돌린다
+        afterFilterChange();
+      });
+    }
+
+    var cuisinePills = $('#cuisine-pills');
+    if (cuisinePills) {
+      cuisinePills.addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-cuisine-filter]');
+        if (!b) return;
+        filterCuisine = b.getAttribute('data-cuisine-filter') || 'all';
         afterFilterChange();
       });
     }
@@ -5960,6 +6517,11 @@
         var chk = ev.target.closest('[data-shop-check]');
         if (chk) { toggleShopDone(chk.getAttribute('data-shop-check')); return; }
         if (ev.target.closest('[data-shop-link]')) return;         // 참고 링크는 새 탭에서 그대로 열린다
+        var placeTag = ev.target.closest('[data-shop-place]');
+        if (placeTag) {                                           // 🛍️ 장소 이름 배지 → 그 장소 상세로
+          var pid = placeTag.getAttribute('data-shop-place');
+          if (findPlaceById(pid)) { openPlaceDetail(pid); return; }
+        }
         var openBtn = ev.target.closest('[data-shop-open]');
         if (openBtn) {
           var it = findShopItem(openBtn.getAttribute('data-shop-open'));
@@ -6155,7 +6717,7 @@
           reset: function () {
             state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
-            filterCat = 'all'; filterType = 'all'; filterScope = 'all';
+            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterStar = false; filterCuisine = 'all';
           },
           setState: function (s) { state = s; normalizeState(); },
           getState: function () { return state; },
@@ -6166,6 +6728,12 @@
           },
           setDraft: function (patch) { if (draft) Object.assign(draft, patch); },
           setFilter: function (c, t) { filterCat = c; filterType = t; },
+          setStarFilter: function (v) { filterStar = !!v; },
+          starFilter: function () { return filterStar; },
+          setCuisineFilter: function (v) { filterCuisine = v || 'all'; },
+          cuisineFilter: function () { return filterCuisine; },
+          toggleStar: togglePlaceStar,
+          placeOrder: placeOrder,
           setScope: function (s) { filterScope = (s === 'kr' || s === 'intl') ? s : 'all'; },
           scope: function () { return filterScope; },
           visible: visiblePlaces,
@@ -6257,6 +6825,14 @@
           reset: function () { serverSyncAt = 0; serverBndTried = {}; },
           info: function () { return { at: serverSyncAt, busy: !!serverSyncBusy, ready: serverSyncReady }; }
         },
+        menu: {
+          clean: cleanMenuList,
+          isType: isMenuType
+        },
+        cuisine: {
+          list: CUISINES,
+          clean: cleanCuisine
+        },
         shop: {
           url: SERVER_SHOPPING_URL,
           list: shopList,
@@ -6277,6 +6853,9 @@
           toggleNode: toggleShopNode,
           del: deleteShopItem,
           save: saveShop,
+          placeRegion: shopPlaceRegion,
+          findPlace: findPlaceById,
+          unlinkPlace: unlinkPlaceFromShopping,
           filter: function () { return shopFilter; },
           setFilter: function (f) { shopFilter = f; },
           scope: function () { return shopScope; },

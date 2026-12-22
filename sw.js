@@ -4,19 +4,19 @@
      ?_t= 로 새로고침한 요청은 캐시에 쌓지 않는다
    - 지도 타일 · Nominatim · Photon 응답은 캐시하지 않음
 */
-var CACHE = 'travel-map-v19';
+var CACHE = 'travel-map-v20';
 var ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.1.16',
-  './app.js?v=1.1.16',
-  './manifest.webmanifest?v=1.1.16',
+  './style.css?v=1.1.17',
+  './app.js?v=1.1.17',
+  './manifest.webmanifest?v=1.1.17',
   './places.json',
   './shopping.json',
-  './icon-192.png?v=1.1.16',
-  './icon-512.png?v=1.1.16',
-  './icon-64.png?v=1.1.16',
-  './apple-touch-icon.png?v=1.1.16'
+  './icon-192.png?v=1.1.17',
+  './icon-512.png?v=1.1.17',
+  './icon-64.png?v=1.1.17',
+  './apple-touch-icon.png?v=1.1.17'
 ];
 
 self.addEventListener('install', function (e) {
