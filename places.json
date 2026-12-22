@@ -101,5 +101,30 @@
       "Centre Historique"
     ],
     "link": "https://maps.app.goo.gl/7vprnYJotUjKY8Ps5"
+  },
+  {
+    "id": "p_dunnaemakguksu",
+    "name": "둔내막국수",
+    "category": "wish",
+    "type": "restaurant",
+    "lat": 37.512581,
+    "lon": 128.214008,
+    "addr": "강원특별자치도 횡성군 둔내면 둔내로 30",
+    "country": "대한민국",
+    "cc": "kr",
+    "city": "횡성군",
+    "region": [
+      "강원도",
+      "횡성군",
+      "둔내면"
+    ],
+    "cuisine": "한식",
+    "menus": [
+      "물막국수",
+      "비빔막국수",
+      "돼지수육",
+      "찐만두"
+    ],
+    "memo": "이광수 추천맛집"
   }
 ]
