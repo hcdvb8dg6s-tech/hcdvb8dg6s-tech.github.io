@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.28';
+  var APP_VERSION = '1.1.29';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -6049,21 +6049,11 @@
     return n;
   }
 
-  /* 살 것 하나를 저장하고 화면·배지·클라우드를 맞춘다 */
+  /* 살 것 하나를 저장하고 화면·클라우드를 맞춘다 */
   function saveShop() {
     if (!Array.isArray(state.shopping)) state.shopping = [];
     state.shopping = state.shopping.filter(Boolean);
     saveState();                            // tm_state_v1 + tm_shopping_v1 → 백업 · 클라우드
-    updateShopBadge();
-  }
-
-  function updateShopBadge() {
-    var b = $('#tab-shop-badge');
-    if (!b) return;
-    var n = shopList().filter(function (i) { return !i.done; }).length;
-    b.textContent = n > 99 ? '99+' : String(n);
-    b.classList.toggle('hidden', n === 0);
-    b.setAttribute('data-count', String(n));
   }
 
   /* 품목 추가/수정 — 편집기에서 온 값을 품목으로 만든다 */
@@ -6297,7 +6287,6 @@
   function renderShop() {
     var box = $('#shop-screen');
     if (!box) return;
-    updateShopBadge();
     var all = shopList();
     var todo = all.filter(function (i) { return !i.done; }).length;
     var done = all.length - todo;
@@ -8943,7 +8932,7 @@
             return Object.keys(shopOpen).filter(function (k) { return shopOpen[k]; });
           },
           closeAll: function () { shopOpen = {}; },
-          badge: function () { var b = $('#tab-shop-badge'); return b ? b.textContent : null; },
+          badge: function () { return null; }, // v1.1.29 하단 탭 숫자 배지 제거
           examples: SHOP_EXAMPLES,
           resetSync: function () { shopSyncAt = 0; shopSyncBusy = null; }
         },

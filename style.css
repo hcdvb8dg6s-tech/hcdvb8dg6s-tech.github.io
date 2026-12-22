@@ -1349,27 +1349,9 @@ body.picking #fab-add{ display: none; }
   position: relative;
 }
 .tab svg{ width: 20px; height: 20px; stroke-width: 1.6; }
-.tab span:not(.tab-badge){ font-size: 10px; letter-spacing: -.3px; white-space: nowrap; }
+.tab span{ font-size: 10px; letter-spacing: -.3px; white-space: nowrap; }
 .tab.active{ color: var(--visited-2); }
 .tab:active{ transform: scale(.96); }
-.tab-badge{
-  position: absolute;
-  top: 5px;
-  left: 50%;
-  margin-left: 8px;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--visited);
-  color: #FFF8F1;
-  font-size: 9.5px;
-  font-weight: 800;
-  line-height: 15px;
-  letter-spacing: 0;
-  text-align: center;
-  box-shadow: 0 1px 3px rgba(120,60,30,.28);
-}
 
 /* ── 살 것 리스트 ──────────────────────────────────────── */
 .shop-chips{
