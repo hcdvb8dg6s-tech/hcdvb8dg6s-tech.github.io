@@ -252,6 +252,13 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   font-family: var(--font);
   background: var(--paper-2);
 }
+/* 앱 공통 svg{width:22px;height:22px} 규칙이 Leaflet 경계 도형 svg 까지 줄이지 않게 한다
+   (줄어들면 경계 폴리곤이 22px 상자 안에 그려져 지도에서 보이지 않는다) */
+.leaflet-container svg{
+  width: auto;
+  height: auto;
+  stroke: none;
+}
 .leaflet-bottom{ bottom: var(--sheet-peek); }
 .leaflet-control-attribution{
   font-size: 9.5px !important;
