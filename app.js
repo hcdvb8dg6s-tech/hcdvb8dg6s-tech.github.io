@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.24';
+  var APP_VERSION = '1.1.25';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -324,8 +324,8 @@
   var filterCat = 'all';
   var filterType = 'all';
   var filterCuisine = 'all';         // 맛집 음식 종류 서브 필터 ('all' | 한식 | 일식 …)
-  var filterStar = false;            // ★ 꼭 갈 곳만 모아 보기 (다른 필터와 AND)
-  var filterRevisit = false;         // 🔁 또 갈 곳 · 추천만 모아 보기 (다른 필터와 AND)
+  var filterPinned = false;          // 📌 꼭 갈 곳(고정)만 모아 보기 (다른 필터와 AND)
+  var filterRevisit = false;         // ★ 맛있었던 집만 모아 보기 (다른 필터와 AND)
   var filterChain = false;           // 🏪 체인점만 모아 보기 (다른 필터와 AND)
   var filterScope = 'all';           // 'all' | 'kr' | 'intl' — 지도·목록에 보여 줄 범위 (전체·국내·해외)
   var sheetExpanded = false;
@@ -554,10 +554,21 @@
       } else {
         delete p.starredMenus;
       }
-      if (p.starred === true || p.starred === 1 || p.starred === 'true') p.starred = true;
-      else delete p.starred;                                   // 별표 없음은 필드를 두지 않음 (없으면 false)
+      /* v1.1.25 역할 정리 — 📌 pinned = 꼭 갈 곳(고정) · ★ revisit = 맛있었던 집(다녀온 곳)
+         · 예전 ★ 꼭 갈 곳(starred)은 데이터 손실 없이 옮긴다
+           - 가고 싶은 곳: pinned(📌 꼭 갈 곳) 로
+           - 다녀온 곳: revisit(★ 맛있었던 집) 로 */
+      var oldStar = p.starred === true || p.starred === 1 || p.starred === 'true';
+      if (oldStar) {
+        if (p.category === 'visited') p.revisit = true;
+        else p.pinned = true;
+      }
+      delete p.starred;                                        // 장소 별표(starred)는 더 이상 쓰지 않음
+      if (p.pinned === true || p.pinned === 1 || p.pinned === 'true') p.pinned = true;
+      else delete p.pinned;                                    // 고정 없음은 필드를 두지 않음 (없으면 false)
       if (p.revisit === true || p.revisit === 1 || p.revisit === 'true') p.revisit = true;
-      else delete p.revisit;                                   // 또 갈 곳 표시 없음은 필드를 두지 않음 (없으면 false)
+      else delete p.revisit;                                   // 맛있었던 집 표시 없음은 필드를 두지 않음 (없으면 false)
+      if (p.revisit && p.category !== 'visited') { p.pinned = true; delete p.revisit; }   // 맛있었던 집은 다녀온 곳만
       if (p.cuisine != null) {
         var cu = cleanCuisine(p.cuisine);
         if (cu) p.cuisine = cu; else delete p.cuisine;
@@ -2112,7 +2123,7 @@
       if (filterCat !== 'all' && p.category !== filterCat) return false;
       if (filterType !== 'all' && p.type !== filterType) return false;
       if (filterCuisine !== 'all' && !(p.type === 'restaurant' && p.cuisine === filterCuisine)) return false;
-      if (filterStar && !p.starred) return false;
+      if (filterPinned && !p.pinned) return false;
       if (filterRevisit && !p.revisit) return false;
       if (filterChain && !p.isChain) return false;
       return true;
@@ -2354,7 +2365,7 @@
     }
     var catBox = $('#cat-pills');
     if (catBox) {
-      var starN = state.places.filter(function (p) { return p.starred; }).length;
+      var pinN = state.places.filter(function (p) { return p.pinned; }).length;
       var revisitN = state.places.filter(function (p) { return p.revisit; }).length;
       var seenChain = {}, chainN = 0;
       state.places.forEach(function (p) {
@@ -2370,11 +2381,11 @@
         return '<button class="pill cat-' + v + '" role="tab" type="button" aria-selected="' + on +
           '" data-cat-filter="' + v + '">' + dot + label + '</button>';
       }).join('') +
-        '<button class="pill cat-star" role="tab" type="button" aria-selected="' + filterStar +
-          '" data-star-filter="1" aria-label="꼭 갈 곳만 모아 보기">★ 꼭 갈 곳' +
-          (starN ? ' ' + starN : '') + '</button>' +
+        '<button class="pill cat-pin" role="tab" type="button" aria-selected="' + filterPinned +
+          '" data-pin-filter="1" aria-label="꼭 갈 곳만 모아 보기">📌 꼭 갈 곳' +
+          (pinN ? ' ' + pinN : '') + '</button>' +
         '<button class="pill cat-revisit" role="tab" type="button" aria-selected="' + filterRevisit +
-          '" data-revisit-filter="1" aria-label="또 갈 곳·추천만 모아 보기">🔁 또 갈 곳' +
+          '" data-revisit-filter="1" aria-label="맛있었던 집만 모아 보기">★ 맛있었던 집' +
           (revisitN ? ' ' + revisitN : '') + '</button>' +
         '<button class="pill cat-chain" role="tab" type="button" aria-selected="' + filterChain +
           '" data-chain-filter="1" aria-label="체인점만 모아 보기">🏪 체인점' +
@@ -2760,10 +2771,10 @@
   function regionKey(path) { return (path || []).join(REGION_SEP); }
 
   function placeOrder(a, b) {
-    // ★ 꼭 갈 곳(starred) → 🔁 또 갈 곳(revisit) → 나머지 순으로 항상 같은 묶음 안 맨 위
+    // 📌 꼭 갈 곳(고정, pinned) → ★ 맛있었던 집(revisit) → 나머지 순으로 항상 같은 묶음 안 맨 위
     // (같은 순위끼리는 기존 정렬 — 날짜 내림차순 · 생성 시각 내림차순 그대로)
     function rank(p) {
-      if (p && p.starred) return 2;
+      if (p && p.pinned) return 2;
       if (p && p.revisit) return 1;
       return 0;
     }
@@ -3268,44 +3279,54 @@
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 13.4a4.5 4.5 0 0 0 6.4 0l1.9-1.9a4.5 4.5 0 0 0-6.4-6.4l-1.1 1.1"/>' +
           '<path d="M13.4 10.6a4.5 4.5 0 0 0-6.4 0l-1.9 1.9a4.5 4.5 0 0 0 6.4 6.4l1.1-1.1"/></svg></span>'
       : '';
+    /* 오른쪽 배지(.pr-side) 바로 왼쪽 고정 슬롯(.pr-star, 44px) — 행당 아이콘 1개
+       · 가고 싶은 곳: 📌 꼭 갈 곳 고정 토글
+       · 다녀온 곳: ☆/★ 맛있었던 집 별표 토글 */
+    var slotBtn = isWish
+      ? '<button class="pr-star pr-pin-btn' + (p.pinned ? ' on' : '') + '" type="button" data-pin-toggle="' + esc(p.id) + '"' +
+          ' aria-pressed="' + (p.pinned ? 'true' : 'false') + '"' +
+          ' aria-label="' + (p.pinned ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">📌</button>'
+      : '<button class="pr-star' + (p.revisit ? ' on' : '') + '" type="button" data-star-toggle="' + esc(p.id) + '"' +
+          ' aria-pressed="' + (p.revisit ? 'true' : 'false') + '"' +
+          ' aria-label="' + (p.revisit ? '맛있었던 집 별표 빼기' : '맛있었던 집으로 별표') + '">' +
+          (p.revisit ? '★' : '☆') + '</button>';
     return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
       '<div class="pr-emoji">' + t.emoji + '</div>' +
       '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
       '<div class="pr-meta">' +
-      (p.revisit ? '<span class="pr-revisit">🔁 또 갈 곳</span> ' : '') +
+      (p.pinned ? '<span class="pr-pin">📌 꼭 갈 곳</span> ' : '') +
+      (p.revisit ? '<span class="pr-revisit">★ 맛있었던 집</span> ' : '') +
       (p.isChain ? '<span class="pr-chain">🏪 체인점</span> ' : '') +
       (p.type === 'restaurant' && p.cuisine ? '<span class="pr-cuisine">' + esc(p.cuisine) + '</span> ' : '') +
       esc(meta.join(' · ')) + '</div></div>' +
-      '<button class="pr-star' + (p.starred ? ' on' : '') + '" type="button" data-star-toggle="' + esc(p.id) + '"' +
-        ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
-        ' aria-label="' + (p.starred ? '꼭 갈 곳 별표 빼기' : '꼭 갈 곳으로 별표') + '">' +
-        (p.starred ? '★' : '☆') + '</button>' +
+      slotBtn +
       '<div class="pr-side">' + lkMark + st +
       '<span class="pr-badge">' + (isWish ? '가고 싶은' : '다녀온') + '</span></div>' +
       '</li>';
   }
 
-  /* ★ 꼭 갈 곳 별표 토글 — 저장하고 목록을 바로 다시 정렬한다 */
-  function togglePlaceStar(id) {
+  /* 📌 꼭 갈 곳 고정 토글 — 저장하고 목록·지역 트리 맨 위로 바로 다시 정렬한다 */
+  function togglePlacePin(id) {
     var p = findPlaceById(id);
     if (!p) return false;
-    if (p.starred) delete p.starred; else p.starred = true;
+    if (p.pinned) delete p.pinned; else p.pinned = true;
     p.updatedAt = Date.now();
     saveState();
+    renderFilters();
     renderSheet();
-    if (filterStar) { renderMap(); fitScopeView(); }
+    if (filterPinned) { renderMap(); fitScopeView(); }
     refreshDetailIfOpen();
-    toast(p.starred ? '★ 꼭 갈 곳에 담았어요' : '별표를 뺐어요', 1800);
-    return !!p.starred;
+    toast(p.pinned ? '📌 꼭 갈 곳으로 고정했어요' : '꼭 갈 곳 고정을 풀었어요', 1800);
+    return !!p.pinned;
   }
 
-  /* ── 🔁 또 갈 곳 · 추천 (place.revisit) ─────────────────────
-     · 다녀온 곳 중 “또 가고 싶은 곳”을 탭 한 번으로 표시한다
+  /* ── ★ 맛있었던 집 (place.revisit) ─────────────────────────
+     · 다녀온 곳 중 “맛있었던 집”을 ★ 별표로 탭 한 번에 표시한다
      · 추천해 주거나 공유하기 좋게 목록을 깔끔한 글로 만들어 복사·공유한다 */
   function togglePlaceRevisit(id) {
     var p = findPlaceById(id);
     if (!p) return false;
-    if (p.category !== 'visited') return false;              // 또 갈 곳은 다녀온 곳에만
+    if (p.category !== 'visited') return false;              // 맛있었던 집은 다녀온 곳에만
     if (p.revisit) delete p.revisit; else p.revisit = true;
     p.updatedAt = Date.now();
     saveState();
@@ -3313,7 +3334,7 @@
     renderSheet();
     if (filterRevisit) { renderMap(); fitScopeView(); }
     refreshDetailIfOpen();
-    toast(p.revisit ? '🔁 또 갈 곳 · 추천에 담았어요' : '또 갈 곳 표시를 뺐어요', 1800);
+    toast(p.revisit ? '★ 맛있었던 집에 담았어요' : '맛있었던 집 별표를 뺐어요', 1800);
     return !!p.revisit;
   }
 
@@ -3336,10 +3357,10 @@
     return lines;
   }
 
-  /* 추천 목록 공유 텍스트 — 헤더 + 번호 매긴 장소들 */
+  /* 맛있었던 집 추천 목록 공유 텍스트 — 헤더 + 번호 매긴 장소들 */
   function revisitShareText(list) {
     var arr = (list || []).filter(Boolean);
-    var lines = ['🔁 내 추천 · 또 갈 곳 (' + arr.length + '곳)', ''];
+    var lines = ['★ 내 맛있었던 집 추천 (' + arr.length + '곳)', ''];
     arr.forEach(function (p, i) {
       lines = lines.concat(revisitSharePlaceLines(p, i + 1));
       if (i < arr.length - 1) lines.push('');
@@ -3386,7 +3407,7 @@
     };
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        return Promise.resolve(navigator.share({ title: '🔁 내 추천 · 또 갈 곳', text: text })).then(function () {
+        return Promise.resolve(navigator.share({ title: '★ 내 맛있었던 집 추천', text: text })).then(function () {
           toast(shareOkMsg || '공유했어요', 1800);
           return true;
         }, function (err) {
@@ -3398,14 +3419,14 @@
     return doCopy();
   }
 
-  /* 현재 필터를 모두 통과한 추천 목록 (🔁 또 갈 곳 필터를 켰을 때) */
+  /* 현재 필터를 모두 통과한 맛있었던 집 목록 (★ 맛있었던 집 필터를 켰을 때) */
   function currentRevisitList() {
     return visiblePlaces().slice().sort(placeOrder);
   }
 
   function revisitShareBarHtml(list) {
     return '<div class="revisit-share-bar">' +
-      '<button class="revisit-share-btn" type="button" data-revisit-share="1" aria-label="추천 목록 공유·복사">' +
+      '<button class="revisit-share-btn" type="button" data-revisit-share="1" aria-label="맛있었던 집 추천 목록 공유·복사">' +
         '<span class="rs-ico" aria-hidden="true">📤</span>추천 목록 공유' +
         '<span class="rs-sub">' + (list ? list.length + '곳' : '') + ' · 복사해서 누구에게든 보내요</span>' +
       '</button>' +
@@ -3415,9 +3436,9 @@
   /* 목록 상단 ‘추천 목록 공유’ 버튼 */
   function shareRevisitList() {
     var list = currentRevisitList();
-    if (!list.length) { toast('공유할 또 갈 곳이 없어요'); return ''; }
+    if (!list.length) { toast('공유할 맛있었던 집이 없어요'); return ''; }
     var text = revisitShareText(list);
-    shareRecommendText(text, '🔁 추천 목록 ' + list.length + '곳을 복사했어요', '추천 목록을 공유했어요');
+    shareRecommendText(text, '★ 내 맛있었던 집 추천 ' + list.length + '곳을 복사했어요', '맛있었던 집 추천 목록을 공유했어요');
     return text;
   }
 
@@ -3443,8 +3464,8 @@
     if (!list) return;
     var vis = visiblePlaces().slice().sort(placeOrder);
     var title = filterChain ? '🏪 체인점'
-      : filterStar ? '★ 꼭 갈 곳'
-      : filterRevisit ? '🔁 또 갈 곳 · 추천'
+      : filterPinned ? '📌 꼭 갈 곳'
+      : filterRevisit ? '★ 맛있었던 집'
       : filterCat === 'visited' ? '다녀온 곳'
       : filterCat === 'wish' ? '가고 싶은 곳' : '내 장소';
     var titleEl = $('#sheet-title');
@@ -3453,7 +3474,7 @@
     if (countEl) countEl.textContent = vis.length + '곳';
     if (!vis.length) list.innerHTML = emptyListHtml();
     else {
-      // 🔁 또 갈 곳 필터를 켰을 때 — 리스트 맨 위에 추천 목록 공유 버튼
+      // ★ 맛있었던 집 필터를 켰을 때 — 리스트 맨 위에 추천 목록 공유 버튼
       var shareBar = filterRevisit ? revisitShareBarHtml(vis) : '';
       if (sheetMode === 'all') list.innerHTML = shareBar + vis.map(placeRowHtml).join('');
       else list.innerHTML = shareBar + regionTreeHtml(regionViewTree(buildRegionTree(vis), filterScope));
@@ -3526,7 +3547,7 @@
       type: 'restaurant', category: 'wish',
       date: '', rating: 0, memo: '', link: '',
       menus: [], menuInput: '', starredMenus: [],
-      starred: false, revisit: false, cuisine: '', isChain: false, chainNote: '',
+      pinned: false, revisit: false, cuisine: '', isChain: false, chainNote: '',
       chainRegions: [], regionInput: '',
       boundaryId: null, bndName: '', bndLevel: '',
       addr: '', country: '', cc: '', city: '', candidates: null, addrObj: null
@@ -3543,7 +3564,7 @@
         link: place.link || '',
         menus: edMenus, menuInput: '',
         starredMenus: cleanStarredMenus(place.starredMenus, edMenus),
-        starred: !!place.starred, revisit: !!place.revisit, cuisine: place.cuisine || '',
+        pinned: !!place.pinned, revisit: !!place.revisit, cuisine: place.cuisine || '',
         isChain: !!place.isChain, chainNote: place.chainNote || '',
         chainRegions: cleanChainRegions(place.chainRegions), regionInput: '',
         boundaryId: place.boundaryId || null,
@@ -3634,28 +3655,30 @@
     return html;
   }
 
-  /* 에디터의 ‘★ 꼭 갈 곳’ 별표 토글 */
-  function starChipInner(on) {
-    return '<span class="c-emoji">' + (on ? '★' : '☆') + '</span>' + (on ? '꼭 갈 곳' : '꼭 갈 곳으로 별표');
+  /* 에디터·상세의 ‘📌 꼭 갈 곳’ 고정 토글 (가고 싶은 곳) */
+  function pinChipInner(on) {
+    return '<span class="c-emoji">📌</span> ' + (on ? '고정됨' : '꼭 갈 곳으로 고정');
   }
-  function starToggleHtml() {
-    var on = !!(draft && draft.starred);
-    return '<button class="chip star-chip" type="button" data-e="star" aria-pressed="' + on + '">' +
-      starChipInner(on) + '</button>';
+  function pinToggleHtml() {
+    var on = !!(draft && draft.pinned);
+    return '<button class="chip pin-chip" type="button" data-e="pin" aria-pressed="' + on + '">' +
+      pinChipInner(on) + '</button>';
   }
-  function refreshStarChip() {
+  function refreshPinChip() {
     var modal = $('#editor-modal');
     if (!modal || !draft) return;
-    var btn = modal.querySelector('[data-e="star"]');
-    if (!btn) return;
-    var on = !!draft.starred;
-    btn.setAttribute('aria-pressed', String(on));
-    btn.innerHTML = starChipInner(on);
+    var btn = modal.querySelector('[data-e="pin"]');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(!!draft.pinned));
+      btn.innerHTML = pinChipInner(!!draft.pinned);
+    }
+    var field = $('#e-pin-field');
+    if (field) { if (draft.category === 'wish') field.removeAttribute('hidden'); else field.setAttribute('hidden', ''); }
   }
 
-  /* 에디터의 ‘🔁 또 갈 곳 · 추천’ 토글 — 다녀온 곳일 때만 보인다 (값은 draft 에 유지) */
+  /* 에디터·상세의 ‘★ 맛있었던 집’ 별표 토글 — 다녀온 곳일 때만 보인다 (값은 draft 에 유지) */
   function revisitChipInner(on) {
-    return '<span class="c-emoji">🔁</span>또 갈 곳 · 추천' + (on ? ' ✓' : '');
+    return '<span class="c-emoji">' + (on ? '★' : '☆') + '</span> 맛있었던 집';
   }
   function revisitToggleHtml() {
     var on = !!(draft && draft.revisit);
@@ -4030,12 +4053,12 @@
               '<span class="field-label">별점</span>' +
               '<div class="stars" id="e-stars">' + starsEditorHtml() + '</div>' +
             '</div>' +
-            '<div class="field">' +
-              '<span class="field-label">꼭 갈 곳</span>' +
-              '<div class="chips">' + starToggleHtml() + '</div>' +
+            '<div class="field" id="e-pin-field"' + (draft.category === 'wish' ? '' : ' hidden') + '>' +
+              '<span class="field-label">꼭 갈 곳 <span class="field-opt">가고 싶은 곳 · 맨 위 고정</span></span>' +
+              '<div class="chips">' + pinToggleHtml() + '</div>' +
             '</div>' +
             '<div class="field" id="e-revisit-field"' + (draft.category === 'visited' ? '' : ' hidden') + '>' +
-              '<span class="field-label">또 갈 곳 <span class="field-opt">다녀온 곳 중 추천</span></span>' +
+              '<span class="field-label">맛있었던 집 <span class="field-opt">다녀온 곳 중 추천</span></span>' +
               '<div class="chips">' + revisitToggleHtml() + '</div>' +
             '</div>' +
             '<div class="field" style="margin-bottom:4px">' +
@@ -4072,6 +4095,7 @@
     if (l) l.textContent = draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날';
     var d = $('#e-date');
     if (d && !d.value) d.value = todayISO();
+    refreshPinChip();
     refreshRevisitChip();
   }
 
@@ -4104,7 +4128,7 @@
         else if (act === 'bnd-retry') retryBoundary();
         else if (act === 'menu-add') addMenuFromEditor();
         else if (act === 'cuisine-add') addCuisineFromEditor();
-        else if (act === 'star') { draft.starred = !draft.starred; refreshStarChip(); }
+        else if (act === 'pin') { draft.pinned = !draft.pinned; refreshPinChip(); }
         else if (act === 'revisit') { draft.revisit = !draft.revisit; refreshRevisitChip(); }
         else if (act === 'chain') { draft.isChain = !draft.isChain; refreshChainChip(); }
         else if (act === 'region-add') addChainRegionsFromEditor();
@@ -4499,7 +4523,7 @@
 
   /* ── 저장 ───────────────────────────────────────────────── */
   var PLACE_FIELDS = ['name', 'lat', 'lon', 'type', 'category', 'date', 'rating', 'memo',
-    'link', 'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city', 'region', 'starredMenus', 'revisit'];
+    'link', 'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city', 'region', 'starredMenus', 'revisit', 'pinned'];
 
   function savePlace() {
     if (!draft) return;
@@ -4558,8 +4582,9 @@
     } else {
       delete payload.starredMenus;             // 맛집·카페가 아니면 메뉴 별표도 두지 않음
     }
-    if (draft.starred) payload.starred = true;  // 별표 없음은 필드 자체를 두지 않음
-    if (draft.category === 'visited' && draft.revisit) payload.revisit = true;  // 또 갈 곳 — 다녀온 곳만, 없으면 필드를 두지 않음
+    if (draft.category === 'wish' && draft.pinned) payload.pinned = true;   // 꼭 갈 곳 — 가고 싶은 곳만, 없으면 필드를 두지 않음
+    else delete payload.pinned;
+    if (draft.category === 'visited' && draft.revisit) payload.revisit = true;  // 맛있었던 집 — 다녀온 곳만, 없으면 필드를 두지 않음
     else delete payload.revisit;
     if (draft.type === 'restaurant') {
       var cu = cleanCuisine(draft.cuisine);
@@ -4586,8 +4611,8 @@
         if (!payload.link) delete merged.link;
         if (isMenuType(draft.type) && !payload.menus) { delete merged.menus; delete merged.starredMenus; }   // 맛집·카페에서 메뉴를 다 뺐을 때
         if (!payload.starredMenus) delete merged.starredMenus;               // 메뉴 별표를 모두 뺐을 때
-        if (!payload.starred) delete merged.starred;                         // 별표를 뺐을 때
-        if (!payload.revisit) delete merged.revisit;                         // 또 갈 곳 표시를 뺐거나 다녀온 곳이 아닐 때
+        if (!payload.pinned) delete merged.pinned;                           // 꼭 갈 곳 고정을 풀었거나 가고 싶은 곳이 아닐 때
+        if (!payload.revisit) delete merged.revisit;                         // 맛있었던 집 별표를 뺐거나 다녀온 곳이 아닐 때
         if (draft.type === 'restaurant' && !payload.cuisine) delete merged.cuisine;  // 음식 종류를 비웠을 때
         if (!payload.isChain) delete merged.isChain;                         // 체인점을 끄면 필드를 남기지 않는다
         if (!payload.chainNote) delete merged.chainNote;
@@ -4746,8 +4771,17 @@
     }
     var cu = cleanCuisine(raw.cuisine);
     if (cu && p.type === 'restaurant') p.cuisine = cu;
-    if (raw.starred === true || raw.starred === 1 || raw.starred === 'true') p.starred = true;
-    if (raw.revisit === true || raw.revisit === 1 || raw.revisit === 'true') p.revisit = true;
+    /* v1.1.25 역할 정리 — 📌 pinned = 꼭 갈 곳(가고 싶은 곳) · ★ revisit = 맛있었던 집(다녀온 곳)
+       예전 ★ 별표(starred)는 데이터 손실 없이 알맞은 자리로 옮긴다 */
+    var starOld = raw.starred === true || raw.starred === 1 || raw.starred === 'true';
+    var pinRaw = raw.pinned === true || raw.pinned === 1 || raw.pinned === 'true';
+    var revRaw = raw.revisit === true || raw.revisit === 1 || raw.revisit === 'true';
+    if (p.category === 'visited') {
+      if (revRaw || starOld) p.revisit = true;      // 맛있었던 집 — 예전 ★ 별표(다녀온 곳)도 여기로
+      if (pinRaw) p.pinned = true;
+    } else {
+      if (pinRaw || starOld || revRaw) p.pinned = true;   // 꼭 갈 곳 고정 — 예전 ★ 별표(가고 싶은 곳)도 여기로
+    }
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || ''))) {
       var dt = parseISO(raw.date);
       if (dt && isoOf(dt) === raw.date) p.date = raw.date;      // 2026-13-99 같은 값은 버림
@@ -5194,14 +5228,19 @@
     toast('‘' + shortName(chainRegionLabel(removed)) + '’ 동네를 뺐어요', 1600);
   }
 
-  /* 장소 상세의 🔁 또 갈 곳 · 추천 토글(다녀온 곳만) + 📤 공유 버튼 */
+  /* 장소 상세의 토글 — 가고 싶은 곳: 📌 꼭 갈 곳 고정 / 다녀온 곳: ★ 맛있었던 집 + 📤 공유 버튼 */
   function detailRevisitRowHtml(p) {
-    var on = !!p.revisit;
     var html = '<div class="detail-revisit-row">';
     if (p.category === 'visited') {
-      html += '<button class="chip revisit-chip" type="button" data-p="revisit" aria-pressed="' + on + '"' +
-        ' aria-label="' + (on ? '또 갈 곳·추천 빼기' : '또 갈 곳·추천으로 표시') + '">' +
-        revisitChipInner(on) + '</button>';
+      var onR = !!p.revisit;
+      html += '<button class="chip revisit-chip" type="button" data-p="revisit" aria-pressed="' + onR + '"' +
+        ' aria-label="' + (onR ? '맛있었던 집 별표 빼기' : '맛있었던 집으로 별표') + '">' +
+        revisitChipInner(onR) + '</button>';
+    } else {
+      var onP = !!p.pinned;
+      html += '<button class="chip pin-chip" type="button" data-p="pin" aria-pressed="' + onP + '"' +
+        ' aria-label="' + (onP ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">' +
+        pinChipInner(onP) + '</button>';
     }
     html += '<button class="chip share-chip" type="button" data-p="share" aria-label="이 장소 추천 공유·복사">' +
       '<span class="c-emoji" aria-hidden="true">📤</span>공유</button>';
@@ -5260,12 +5299,17 @@
               '<div class="detail-sub">' + t.label +
               (p.type === 'restaurant' && p.cuisine ? ' <span class="detail-cuisine">' + esc(p.cuisine) + '</span>' : '') +
               (p.isChain ? ' <span class="detail-chain">🏪 체인점</span>' : '') +
-              (p.revisit ? ' <span class="detail-revisit">🔁 또 갈 곳 · 추천</span>' : '') +
+              (p.pinned ? ' <span class="detail-pin">📌 꼭 갈 곳</span>' : '') +
+              (p.revisit ? ' <span class="detail-revisit">★ 맛있었던 집</span>' : '') +
               ' · ' + (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
-            '<button class="detail-star' + (p.starred ? ' on' : '') + '" type="button" data-p="star"' +
-              ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
-              ' aria-label="' + (p.starred ? '꼭 갈 곳 별표 빼기' : '꼭 갈 곳으로 별표') + '">' +
-              (p.starred ? '★' : '☆') + '</button>' +
+            (isWish
+              ? '<button class="detail-star detail-pin-btn' + (p.pinned ? ' on' : '') + '" type="button" data-p="pin-top"' +
+                  ' aria-pressed="' + (p.pinned ? 'true' : 'false') + '"' +
+                  ' aria-label="' + (p.pinned ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">📌</button>'
+              : '<button class="detail-star' + (p.revisit ? ' on' : '') + '" type="button" data-p="star-top"' +
+                  ' aria-pressed="' + (p.revisit ? 'true' : 'false') + '"' +
+                  ' aria-label="' + (p.revisit ? '맛있었던 집 별표 빼기' : '맛있었던 집으로 별표') + '">' +
+                  (p.revisit ? '★' : '☆') + '</button>') +
           '</div>' +
           '<div class="detail-meta">' +
             rows.map(function (r) {
@@ -5306,8 +5350,8 @@
       var act = btn.getAttribute('data-p');
       if (act === 'close') closeDetail();
       else if (act === 'edit') { closeDetail(); openEditor(p); }
-      else if (act === 'star') togglePlaceStar(p.id);
-      else if (act === 'revisit') togglePlaceRevisit(p.id);
+      else if (act === 'pin' || act === 'pin-top') togglePlacePin(p.id);
+      else if (act === 'revisit' || act === 'star-top') togglePlaceRevisit(p.id);
       else if (act === 'share') sharePlaceFromDetail(p);
       else if (act === 'menu-add') addPlaceMenus(p);
       else if (act === 'region-add') addChainRegionsFromDetail(p);
@@ -7355,7 +7399,7 @@
   var serverSyncReady = false;        // 첫 클라우드 복원 판단이 끝나기 전에는 건드리지 않는다
   var serverBndTried = {};            // 이번에 앱을 열어 둔 동안 경계 조회를 시도한 장소
   var SERVER_FIELDS = ['name', 'type', 'category', 'addr', 'memo', 'link',
-    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starredMenus', 'starred', 'revisit', 'cuisine',
+    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starredMenus', 'pinned', 'revisit', 'cuisine',
     'isChain', 'chainNote', 'chainRegions'];
   /* 배열(region)은 빈 값 판정을 따로 한다 */
   function serverFieldEmpty(v) {
@@ -7898,8 +7942,10 @@
     var list = $('#place-list');
     if (list) {
       list.addEventListener('click', function (ev) {
+        var pinBtn = ev.target.closest('[data-pin-toggle]');
+        if (pinBtn) { togglePlacePin(pinBtn.getAttribute('data-pin-toggle')); return; }
         var starBtn = ev.target.closest('[data-star-toggle]');
-        if (starBtn) { togglePlaceStar(starBtn.getAttribute('data-star-toggle')); return; }
+        if (starBtn) { togglePlaceRevisit(starBtn.getAttribute('data-star-toggle')); return; }
         if (ev.target.closest('[data-revisit-share]')) { shareRevisitList(); return; }
         var regionRow = ev.target.closest('.region-row');
         if (regionRow) { toggleRegionRow(regionRow); return; }
@@ -7938,9 +7984,9 @@
     var catPills = $('#cat-pills');
     if (catPills) {
       catPills.addEventListener('click', function (ev) {
-        var sb = ev.target.closest('[data-star-filter]');
+        var sb = ev.target.closest('[data-pin-filter]');
         if (sb) {
-          filterStar = !filterStar;
+          filterPinned = !filterPinned;
           selectedId = null;
           renderFilters();
           renderSheet();
@@ -8248,7 +8294,7 @@
           reset: function () {
             state = { version: 1, places: [], trips: [], shopping: [], cuisines: DEFAULT_CUISINES.slice(), settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
-            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterStar = false; filterRevisit = false; filterCuisine = 'all'; filterChain = false;
+            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterPinned = false; filterRevisit = false; filterCuisine = 'all'; filterChain = false;
           },
           setState: function (s) { state = s; normalizeState(); },
           getState: function () { return state; },
@@ -8259,8 +8305,8 @@
           },
           setDraft: function (patch) { if (draft) Object.assign(draft, patch); },
           setFilter: function (c, t) { filterCat = c; filterType = t; },
-          setStarFilter: function (v) { filterStar = !!v; },
-          starFilter: function () { return filterStar; },
+          setPinnedFilter: function (v) { filterPinned = !!v; },
+          pinnedFilter: function () { return filterPinned; },
           setRevisitFilter: function (v) { filterRevisit = !!v; },
           revisitFilter: function () { return filterRevisit; },
           toggleRevisit: togglePlaceRevisit,
@@ -8268,7 +8314,8 @@
           cuisineFilter: function () { return filterCuisine; },
           setChainFilter: function (v) { filterChain = !!v; },
           chainFilter: function () { return filterChain; },
-          toggleStar: togglePlaceStar,
+          togglePin: togglePlacePin,
+          toggleStar: togglePlaceRevisit,
           placeOrder: placeOrder,
           setScope: function (s) { filterScope = (s === 'kr' || s === 'intl') ? s : 'all'; },
           scope: function () { return filterScope; },

@@ -369,7 +369,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .pill.cat-visited[aria-selected="true"]{ background: var(--visited); border-color: var(--visited); }
 .pill.cat-wish[aria-selected="true"]{ background: var(--wish); border-color: var(--wish); }
-.pill.cat-star[aria-selected="true"]{ background: var(--gold); border-color: var(--gold); color: #3A2A0C; }
+.pill.cat-pin[aria-selected="true"]{ background: var(--wish); border-color: var(--wish); color: #FFF8F1; }
 /* 맛집 음식 종류 서브 필터 — 유형에서 맛집을 골랐을 때만 */
 .cuisine-row .pill{
   height: 30px;
@@ -630,7 +630,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .place-row.is-wish .pr-badge{ color: var(--wish-2); background: var(--wish-bg); }
 
-/* ★ 꼭 갈 곳 별표 (목록 행 · 상세 · 편집기) */
+/* 장소 행 고정 슬롯(.pr-star) — 가고 싶은 곳은 📌 고정, 다녀온 곳은 ☆/★ 맛있었던 집 */
 .pr-star{
   flex: 0 0 44px;
   width: 44px; height: 44px;
@@ -644,7 +644,30 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   transition: background .15s, color .15s, transform .12s;
 }
 .pr-star.on{ color: var(--gold); background: rgba(223,163,60,.14); }
+.pr-star.pr-pin-btn.on{ color: var(--wish-2); background: rgba(47,122,118,.14); }
 .pr-star:active{ transform: scale(.9); }
+/* 📌 꼭 갈 곳 고정 (목록 배지 · 상세 배지 · 상세/편집기 토글) */
+.pr-pin{
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--wish-2);
+  background: var(--wish-bg);
+  vertical-align: 1px;
+}
+.detail-pin{
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--wish-2);
+  background: var(--wish-bg);
+}
+.pin-chip[aria-pressed="true"]{ background: rgba(47,122,118,.14); border-color: var(--wish); color: var(--wish-2); }
+.detail-star.detail-pin-btn.on{ color: var(--wish-2); border-color: rgba(47,122,118,.45); background: rgba(47,122,118,.14); }
 .detail-star{
   margin-left: auto;
   flex: 0 0 auto;
@@ -663,16 +686,16 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 .star-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
 .star-chip .c-emoji{ color: var(--gold); }
 
-/* 🔁 또 갈 곳 · 추천 (목록 배지 · 필터 칩 · 상세/편집기 토글 · 공유 버튼) */
-.pill.cat-revisit[aria-selected="true"]{ background: var(--visited); border-color: var(--visited); color: #FFF8F1; }
+/* ★ 맛있었던 집 (목록 배지 · 필터 칩 · 상세/편집기 토글 · 공유 버튼) — 골드/앰버 */
+.pill.cat-revisit[aria-selected="true"]{ background: var(--gold); border-color: var(--gold); color: #3A2A0C; }
 .pr-revisit{
   display: inline-block;
   padding: 0 5px;
   border-radius: 5px;
   font-size: 10px;
   font-weight: 700;
-  color: var(--visited-2);
-  background: rgba(196,102,60,.16);
+  color: #8A5A10;
+  background: rgba(223,163,60,.20);
   vertical-align: 1px;
 }
 .detail-revisit{
@@ -681,10 +704,10 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   border-radius: 6px;
   font-size: 10.5px;
   font-weight: 700;
-  color: var(--visited-2);
-  background: rgba(196,102,60,.16);
+  color: #8A5A10;
+  background: rgba(223,163,60,.20);
 }
-.revisit-chip[aria-pressed="true"]{ background: rgba(196,102,60,.16); border-color: var(--visited); color: var(--visited-2); }
+.revisit-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
 .detail-revisit-row{
   display: flex;
   flex-wrap: wrap;
