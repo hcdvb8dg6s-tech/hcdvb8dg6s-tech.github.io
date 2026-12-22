@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.21';
+  var APP_VERSION = '1.1.22';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -237,6 +237,29 @@
       }
     }
     return out;
+  }
+
+  /* ── 먹을 메뉴 별표 (place.starredMenus) ────────────────────
+     · place.menus(string[]) 는 예전 그대로 두고, 별표한 메뉴 이름만
+       place.starredMenus:string[] 로 따로 담는다 (하위 호환 100%)
+     · menus 안에 없는 이름은 버리고, 빈 목록이면 필드 자체를 두지 않는다 */
+  function cleanStarredMenus(raw, menus) {
+    var mlist = cleanMenuList(menus);
+    if (!mlist.length) return [];
+    var canon = {};
+    mlist.forEach(function (m) { canon[normName(m)] = m; });
+    var list = cleanMenuList(raw);
+    var out = [], seen = {};
+    list.forEach(function (m) {
+      var k = normName(m);
+      if (!canon[k] || seen[k]) return;
+      seen[k] = 1;
+      out.push(canon[k]);
+    });
+    return out;
+  }
+  function starredMenusOf(p) {
+    return cleanStarredMenus(p && p.starredMenus, p && p.menus);
   }
 
   var CATS = {
@@ -523,6 +546,12 @@
       if (p.menus != null) {
         var pm = cleanMenuList(p.menus);
         if (pm.length) p.menus = pm; else delete p.menus;   // 빈 목록은 필드를 두지 않음
+      }
+      if (p.menus) {
+        var psm = cleanStarredMenus(p.starredMenus, p.menus);
+        if (psm.length) p.starredMenus = psm; else delete p.starredMenus;   // 별표한 메뉴도 menus 안의 이름만
+      } else {
+        delete p.starredMenus;
       }
       if (p.starred === true || p.starred === 1 || p.starred === 'true') p.starred = true;
       else delete p.starred;                                   // 별표 없음은 필드를 두지 않음 (없으면 false)
@@ -3346,7 +3375,7 @@
       id: null, name: '', lat: null, lon: null,
       type: 'restaurant', category: 'wish',
       date: '', rating: 0, memo: '', link: '',
-      menus: [], menuInput: '',
+      menus: [], menuInput: '', starredMenus: [],
       starred: false, cuisine: '', isChain: false, chainNote: '',
       chainRegions: [], regionInput: '',
       boundaryId: null, bndName: '', bndLevel: '',
@@ -3356,12 +3385,14 @@
 
   function openEditor(place) {
     if (place) {
+      var edMenus = Array.isArray(place.menus) ? cleanMenuList(place.menus) : [];
       draft = {
         id: place.id, name: place.name || '', lat: place.lat, lon: place.lon,
         type: place.type || 'restaurant', category: place.category || 'visited',
         date: place.date || '', rating: place.rating || 0, memo: place.memo || '',
         link: place.link || '',
-        menus: Array.isArray(place.menus) ? place.menus.slice() : [], menuInput: '',
+        menus: edMenus, menuInput: '',
+        starredMenus: cleanStarredMenus(place.starredMenus, edMenus),
         starred: !!place.starred, cuisine: place.cuisine || '',
         isChain: !!place.isChain, chainNote: place.chainNote || '',
         chainRegions: cleanChainRegions(place.chainRegions), regionInput: '',
@@ -3608,10 +3639,22 @@
 
   /* ── 에디터의 ‘먹을 메뉴’ 칸 (맛집 · 카페일 때만) ─────────── */
   function menuChipsHtml() {
-    var menus = (draft && Array.isArray(draft.menus)) ? draft.menus : [];
-    return menus.map(function (m, i) {
-      return '<button class="menu-chip" type="button" data-menu-remove="' + i + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">' +
-        '<span>' + esc(m) + '</span><span class="mc-x" aria-hidden="true">×</span></button>';
+    var menus = (draft && Array.isArray(draft.menus)) ? cleanMenuList(draft.menus) : [];
+    var stSet = {};
+    if (draft) cleanStarredMenus(draft.starredMenus, menus).forEach(function (m) { stSet[normName(m)] = 1; });
+    var items = menus.map(function (m, i) { return { name: m, idx: i, on: !!stSet[normName(m)] }; });
+    // ★ 별표한 메뉴가 맨 위로 — 별표 안/밖은 기존 순서 그대로
+    var ordered = items.filter(function (x) { return x.on; }).concat(items.filter(function (x) { return !x.on; }));
+    return ordered.map(function (x) {
+      var m = x.name;
+      return '<div class="menu-chip-wrap' + (x.on ? ' is-starred' : '') + '">' +
+        '<button class="mc-star' + (x.on ? ' on' : '') + '" type="button" data-menu-star-edit="' + x.idx + '"' +
+          ' aria-pressed="' + (x.on ? 'true' : 'false') + '"' +
+          ' aria-label="' + esc(m) + (x.on ? ' 맛있어요 별표 빼기' : ' 맛있어요로 별표') + '">' +
+          (x.on ? '★' : '☆') + '</button>' +
+        '<button class="menu-chip" type="button" data-menu-remove="' + x.idx + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">' +
+          '<span>' + esc(m) + '</span><span class="mc-x" aria-hidden="true">×</span></button>' +
+      '</div>';
     }).join('');
   }
 
@@ -3625,7 +3668,7 @@
           (draft.type === 'cafe' ? '예: 아인슈페너, 말차 라떼' : '예: 시그니처 파스타, 치즈 케이크') + '" value="' + esc(draft.menuInput || '') + '">' +
         '<button class="btn-quiet" type="button" data-e="menu-add">추가</button>' +
       '</div>' +
-      '<div class="lk-hint-row"><span class="lk-hint">쉼표로 구분하면 여러 개도 한 번에 담겨요. 뺄 메뉴는 눌러서 지우면 돼요.</span></div>' +
+      '<div class="lk-hint-row"><span class="lk-hint">쉼표로 구분하면 여러 개도 한 번에 담겨요. ☆를 눌러 맛있는 메뉴에 별표, 메뉴를 누르면 빼요.</span></div>' +
       '</div>';
   }
 
@@ -3716,11 +3759,27 @@
       if (!cur.some(function (x) { return normName(x) === normName(m); })) cur.push(m);
     });
     draft.menus = cleanMenuList(cur);
+    draft.starredMenus = cleanStarredMenus(draft.starredMenus, draft.menus);
     draft.menuInput = '';
     input.value = '';
     var list = $('#e-menu-list');
     if (list) list.innerHTML = menuChipsHtml();
     try { input.focus(); } catch (e) {}
+  }
+
+  /* 편집기 메뉴 칩의 ☆/★ 토글 — 저장 전 draft 에만 반영한다 */
+  function toggleEditorMenuStar(idx) {
+    if (!draft) return;
+    var cur = cleanMenuList(draft.menus || []);
+    if (idx < 0 || idx >= cur.length) return;
+    var name = cur[idx], k = normName(name);
+    var list = cleanStarredMenus(draft.starredMenus, cur);
+    var hit = -1;
+    for (var i = 0; i < list.length; i++) if (normName(list[i]) === k) { hit = i; break; }
+    if (hit >= 0) list.splice(hit, 1); else list.push(name);
+    draft.starredMenus = cleanStarredMenus(list, cur);
+    var box = $('#e-menu-list');
+    if (box) box.innerHTML = menuChipsHtml();
   }
 
   function removeMenuFromEditor(idx) {
@@ -3729,6 +3788,7 @@
     if (idx < 0 || idx >= cur.length) return;
     cur.splice(idx, 1);
     draft.menus = cur;
+    draft.starredMenus = cleanStarredMenus(draft.starredMenus, cur);
     var list = $('#e-menu-list');
     if (list) list.innerHTML = menuChipsHtml();
   }
@@ -3877,6 +3937,8 @@
       if (crRem) { removeChainRegionFromEditor(+crRem.getAttribute('data-chain-region-remove')); return; }
       var crQuick = ev.target.closest('[data-chain-region-quick]');
       if (crQuick) { toggleQuickChainRegion(+crQuick.getAttribute('data-chain-region-quick')); return; }
+      var menuStarEdit = ev.target.closest('[data-menu-star-edit]');
+      if (menuStarEdit) { toggleEditorMenuStar(+menuStarEdit.getAttribute('data-menu-star-edit')); return; }
       var menuRem = ev.target.closest('[data-menu-remove]');
       if (menuRem) { removeMenuFromEditor(+menuRem.getAttribute('data-menu-remove')); return; }
       var cuEl = ev.target.closest('[data-cuisine-chip]');
@@ -4260,7 +4322,7 @@
 
   /* ── 저장 ───────────────────────────────────────────────── */
   var PLACE_FIELDS = ['name', 'lat', 'lon', 'type', 'category', 'date', 'rating', 'memo',
-    'link', 'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city', 'region'];
+    'link', 'boundaryId', 'bndName', 'bndLevel', 'addr', 'country', 'cc', 'city', 'region', 'starredMenus'];
 
   function savePlace() {
     if (!draft) return;
@@ -4313,6 +4375,11 @@
     if (isMenuType(draft.type)) {
       var pm = cleanMenuList(draft.menus);
       if (pm.length) payload.menus = pm;       // 메뉴 없음은 필드 자체를 두지 않음
+      var psm = cleanStarredMenus(draft.starredMenus, pm);
+      if (psm.length) payload.starredMenus = psm;   // 별표한 메뉴 — 없으면 필드를 두지 않음
+      else delete payload.starredMenus;
+    } else {
+      delete payload.starredMenus;             // 맛집·카페가 아니면 메뉴 별표도 두지 않음
     }
     if (draft.starred) payload.starred = true;  // 별표 없음은 필드 자체를 두지 않음
     if (draft.type === 'restaurant') {
@@ -4338,7 +4405,8 @@
       if (i >= 0) {
         var merged = Object.assign({}, state.places[i], payload);
         if (!payload.link) delete merged.link;
-        if (isMenuType(draft.type) && !payload.menus) delete merged.menus;   // 맛집·카페에서 메뉴를 다 뺐을 때
+        if (isMenuType(draft.type) && !payload.menus) { delete merged.menus; delete merged.starredMenus; }   // 맛집·카페에서 메뉴를 다 뺐을 때
+        if (!payload.starredMenus) delete merged.starredMenus;               // 메뉴 별표를 모두 뺐을 때
         if (!payload.starred) delete merged.starred;                         // 별표를 뺐을 때
         if (draft.type === 'restaurant' && !payload.cuisine) delete merged.cuisine;  // 음식 종류를 비웠을 때
         if (!payload.isChain) delete merged.isChain;                         // 체인점을 끄면 필드를 남기지 않는다
@@ -4491,7 +4559,11 @@
     var link = normalizeLink(raw.link);        // http(s) 만 — javascript: 등은 버림
     if (link) p.link = link;
     var menus = cleanMenuList(raw.menus);
-    if (menus.length && isMenuType(p.type)) p.menus = menus;
+    if (menus.length && isMenuType(p.type)) {
+      p.menus = menus;
+      var sm = cleanStarredMenus(raw.starredMenus, menus);
+      if (sm.length) p.starredMenus = sm;
+    }
     var cu = cleanCuisine(raw.cuisine);
     if (cu && p.type === 'restaurant') p.cuisine = cu;
     if (raw.starred === true || raw.starred === 1 || raw.starred === 'true') p.starred = true;
@@ -4729,13 +4801,25 @@
   function detailMenusHtml(p) {
     if (!isMenuType(p.type)) return '';
     var menus = cleanMenuList(p.menus);
-    var rows = menus.map(function (m, i) {
-      return '<li class="menu-item"><span class="menu-name">' + esc(m) + '</span>' +
-        '<button class="menu-del" type="button" data-menu-del="' + i + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">×</button></li>';
+    var stSet = {};
+    starredMenusOf(p).forEach(function (m) { stSet[normName(m)] = 1; });
+    var items = menus.map(function (m, i) { return { name: m, idx: i, on: !!stSet[normName(m)] }; });
+    // ★ 별표한 메뉴가 맨 위로 — 별표 안/밖은 기존 순서 그대로
+    var ordered = items.filter(function (x) { return x.on; }).concat(items.filter(function (x) { return !x.on; }));
+    var starN = items.filter(function (x) { return x.on; }).length;
+    var rows = ordered.map(function (x) {
+      var m = x.name;
+      return '<li class="menu-item' + (x.on ? ' is-starred' : '') + '">' +
+        '<button class="menu-star' + (x.on ? ' on' : '') + '" type="button" data-menu-star="' + x.idx + '"' +
+          ' aria-pressed="' + (x.on ? 'true' : 'false') + '"' +
+          ' aria-label="' + esc(m) + (x.on ? ' 맛있어요 별표 빼기' : ' 맛있어요로 별표') + '">' +
+          (x.on ? '★' : '☆') + '</button>' +
+        '<span class="menu-name">' + esc(m) + '</span>' +
+        '<button class="menu-del" type="button" data-menu-del="' + x.idx + '" aria-label="' + esc(m) + ' 메뉴에서 빼기">×</button></li>';
     }).join('');
     return '<div class="detail-section menu-section" id="detail-menus">' +
       '<div class="ds-head"><span class="ds-title">' + (p.type === 'cafe' ? '☕' : '🍽️') + ' 먹을 메뉴</span>' +
-        (menus.length ? '<span class="ds-count">' + menus.length + '개</span>' : '') + '</div>' +
+        (menus.length ? '<span class="ds-count">' + menus.length + '개' + (starN ? ' · ★ ' + starN : '') + '</span>' : '') + '</div>' +
       (menus.length ? '<ul class="menu-list">' + rows + '</ul>'
         : '<div class="ds-empty">아직 적은 메뉴가 없어요. 아래에서 바로 담아 보세요.</div>') +
       '<div class="add-row">' +
@@ -4800,6 +4884,8 @@
       if (!cur.some(function (x) { return normName(x) === normName(m); })) cur.push(m);
     });
     p.menus = cleanMenuList(cur);
+    var nextStar = cleanStarredMenus(p.starredMenus, p.menus);
+    if (nextStar.length) p.starredMenus = nextStar; else delete p.starredMenus;
     p.updatedAt = Date.now();
     saveState();
     refreshDetailIfOpen();
@@ -4813,10 +4899,31 @@
     if (idx < 0 || idx >= cur.length) return;
     cur.splice(idx, 1);
     if (cur.length) p.menus = cur; else delete p.menus;
+    var nextStar = cleanStarredMenus(p.starredMenus, p.menus);   // 뺀 메뉴는 별표 목록에서도 정리
+    if (nextStar.length) p.starredMenus = nextStar; else delete p.starredMenus;
     p.updatedAt = Date.now();
     saveState();
     refreshDetailIfOpen();
     toast('메뉴를 뺐어요');
+  }
+
+  /* ★ 먹을 메뉴 별표 토글 — 저장하고 상세를 바로 다시 그린다 (별표 메뉴는 맨 위로) */
+  function togglePlaceMenuStar(p, idx) {
+    var cur = cleanMenuList(p.menus);
+    if (idx < 0 || idx >= cur.length) return false;
+    var name = cur[idx], k = normName(name);
+    var list = starredMenusOf(p);
+    var hit = -1;
+    for (var i = 0; i < list.length; i++) if (normName(list[i]) === k) { hit = i; break; }
+    if (hit >= 0) list.splice(hit, 1); else list.push(name);
+    list = cleanStarredMenus(list, cur);
+    if (list.length) p.starredMenus = list; else delete p.starredMenus;
+    p.updatedAt = Date.now();
+    saveState();
+    refreshDetailIfOpen();
+    var on = list.some(function (m) { return normName(m) === k; });
+    toast(on ? '★ ‘' + shortName(name) + '’ 맛있어요로 표시했어요' : '‘' + shortName(name) + '’ 별표를 뺐어요', 1800);
+    return on;
   }
 
   /* 쇼핑 장소 상세에서 바로 살 것 품목을 담는다 → state.shopping 에 들어가고 살 것 탭에도 바뀜 */
@@ -4987,6 +5094,8 @@
     var modal = $('#detail-modal');
     modal.addEventListener('click', function (ev) {
       if (ev.target === modal) { closeDetail(); return; }
+      var menuStar = ev.target.closest('[data-menu-star]');
+      if (menuStar) { togglePlaceMenuStar(p, +menuStar.getAttribute('data-menu-star')); return; }
       var menuDel = ev.target.closest('[data-menu-del]');
       if (menuDel) { removePlaceMenu(p, +menuDel.getAttribute('data-menu-del')); return; }
       var regDel = ev.target.closest('[data-chain-region-del]');
@@ -7047,7 +7156,7 @@
   var serverSyncReady = false;        // 첫 클라우드 복원 판단이 끝나기 전에는 건드리지 않는다
   var serverBndTried = {};            // 이번에 앱을 열어 둔 동안 경계 조회를 시도한 장소
   var SERVER_FIELDS = ['name', 'type', 'category', 'addr', 'memo', 'link',
-    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starred', 'cuisine',
+    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starredMenus', 'starred', 'cuisine',
     'isChain', 'chainNote', 'chainRegions'];
   /* 배열(region)은 빈 값 판정을 따로 한다 */
   function serverFieldEmpty(v) {
@@ -8046,7 +8155,10 @@
         },
         menu: {
           clean: cleanMenuList,
-          isType: isMenuType
+          isType: isMenuType,
+          cleanStarred: cleanStarredMenus,
+          starred: starredMenusOf,
+          toggleStar: togglePlaceMenuStar
         },
         cuisine: {
           list: cuisines,

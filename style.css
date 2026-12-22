@@ -1798,9 +1798,9 @@ body.picking #fab-add{ display: none; }
 .menu-item{
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   max-width: 100%;
-  padding: 5px 6px 5px 11px;
+  padding: 4px 6px 4px 4px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--paper);
@@ -1808,6 +1808,24 @@ body.picking #fab-add{ display: none; }
   font-weight: 600;
   color: var(--ink);
 }
+.menu-item.is-starred{
+  border-color: rgba(223,163,60,.5);
+  background: rgba(223,163,60,.12);
+}
+.menu-item.is-starred .menu-name{ color: #7A4E08; font-weight: 700; }
+.menu-star{
+  flex: 0 0 auto;
+  width: 28px; height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  transition: background .15s, color .15s, transform .12s;
+}
+.menu-star.on{ color: var(--gold); background: rgba(223,163,60,.16); }
+.menu-star:active{ transform: scale(.9); }
 .menu-name{ min-width: 0; overflow-wrap: anywhere; }
 .menu-del{
   flex: 0 0 auto;
@@ -1875,6 +1893,40 @@ body.picking #fab-add{ display: none; }
   margin-bottom: 8px;
 }
 .e-menu-list:empty{ display: none; }
+/* 편집기 먹을 메뉴 칩 — ☆/★ 토글 + 메뉴(누르면 빼기) 한 알약 */
+.menu-chip-wrap{
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding-left: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(196,102,60,.28);
+  background: var(--visited-bg);
+  color: var(--visited-2);
+}
+.menu-chip-wrap.is-starred{
+  border-color: rgba(223,163,60,.55);
+  background: rgba(223,163,60,.14);
+  color: #7A4E08;
+}
+.menu-chip-wrap .menu-chip{
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 5px 9px 5px 2px;
+}
+.mc-star{
+  flex: 0 0 auto;
+  width: 30px; height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+}
+.mc-star.on{ color: var(--gold); }
+.mc-star:active{ transform: scale(.9); }
 .menu-chip{
   display: inline-flex;
   align-items: center;
