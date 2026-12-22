@@ -416,6 +416,12 @@
         var crs = cleanChainRegions(p.chainRegions);
         if (crs.length) p.chainRegions = crs; else delete p.chainRegions;
       } else { delete p.chainNote; delete p.chainRegions; }
+      // 시·도 없이 구·군 이름만 첫 자리에 저장된 region 은 불러올 때 바로잡는다 (마포구 → 서울시)
+      var rg0 = cleanRegion(p.region);
+      if (rg0.length && !canonSido(rg0[0])) {
+        var inf0 = sidoOfDistrict(rg0[0]);
+        if (inf0) p.region = [inf0].concat(rg0.slice(0, 2));
+      }
       var latN = (p.lat === null || p.lat === undefined || p.lat === '') ? NaN : +p.lat;
       var lonN = (p.lon === null || p.lon === undefined || p.lon === '') ? NaN : +p.lon;
       if (!isFinite(latN) || !isFinite(lonN)) {
@@ -5352,7 +5358,7 @@
 
   /* 쇼핑 장소의 지역을 살 것의 국내/해외 › 나라·시/도 › 도시 자리에 맞게 뽑는다 */
   function shopPlaceRegion(p) {
-    var reg = (p && Array.isArray(p.region)) ? p.region : [];
+    var reg = p ? regionOfPlace(p) : [];
     var scope = shopScopeKey({ cc: p && p.cc, country: p && p.country });
     if (scope === 'kr') {
       return { scope: 'kr', country: reg[0] || (p && p.city) || '대한민국', city: reg[1] || '' };
