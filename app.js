@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.25';
+  var APP_VERSION = '1.1.26';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -372,7 +372,7 @@
     { key: 'naver',     label: '네이버',     icon: '🟢', hosts: ['naver.com', 'naver.me'] },
     { key: 'kakao',     label: '카카오',     icon: '🟡', hosts: ['kakao.com', 'kko.to'] },
     { key: 'googlemap', label: '구글 지도',  icon: '🗺️', hosts: ['maps.app.goo.gl', 'goo.gl', 'maps.google.com'] },
-    { key: 'pinterest', label: '핀터레스트', icon: '📌', hosts: ['pinterest.com', 'pin.it'] },
+    { key: 'pinterest', label: '핀터레스트', icon: '🔗', hosts: ['pinterest.com', 'pin.it'] },
     { key: 'blog',      label: '블로그',     icon: '📝', hosts: ['tistory.com', 'brunch.co.kr', 'blog.me'] }
   ];
 
@@ -460,6 +460,12 @@
   function stars(n) {
     n = Math.max(0, Math.min(5, n || 0));
     return '★'.repeat(n) + '☆'.repeat(5 - n);
+  }
+  /* 고정(꼭 갈 곳) 표시 — OS마다 빨간 3D 핀으로 뜨는 📌 이모지 대신 작은 흑백 압정 인라인 SVG */
+  function pinIcoSvg() {
+    return '<svg class="pin-ico" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">' +
+      '<path fill="currentColor" stroke="none" d="M16 9V4h2c.55 0 1-.45 1-1s-.45-1-1-1H6c-.55 0-1 .45-1 1s.45 1 1 1h2v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/>' +
+      '</svg>';
   }
   function sleep(ms) {
     return new Promise(function (res) {
@@ -2382,7 +2388,7 @@
           '" data-cat-filter="' + v + '">' + dot + label + '</button>';
       }).join('') +
         '<button class="pill cat-pin" role="tab" type="button" aria-selected="' + filterPinned +
-          '" data-pin-filter="1" aria-label="꼭 갈 곳만 모아 보기">📌 꼭 갈 곳' +
+          '" data-pin-filter="1" aria-label="꼭 갈 곳만 모아 보기">' + pinIcoSvg() + '꼭 갈 곳' +
           (pinN ? ' ' + pinN : '') + '</button>' +
         '<button class="pill cat-revisit" role="tab" type="button" aria-selected="' + filterRevisit +
           '" data-revisit-filter="1" aria-label="맛있었던 집만 모아 보기">★ 맛있었던 집' +
@@ -3279,22 +3285,21 @@
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 13.4a4.5 4.5 0 0 0 6.4 0l1.9-1.9a4.5 4.5 0 0 0-6.4-6.4l-1.1 1.1"/>' +
           '<path d="M13.4 10.6a4.5 4.5 0 0 0-6.4 0l-1.9 1.9a4.5 4.5 0 0 0 6.4 6.4l1.1-1.1"/></svg></span>'
       : '';
-    /* 오른쪽 배지(.pr-side) 바로 왼쪽 고정 슬롯(.pr-star, 44px) — 행당 아이콘 1개
-       · 가고 싶은 곳: 📌 꼭 갈 곳 고정 토글
-       · 다녀온 곳: ☆/★ 맛있었던 집 별표 토글 */
+    /* v1.1.26 별표 줄(.pr-star, 40px 고정 슬롯)에는 별표만 — 가고 싶은 곳은 빈 슬롯으로 두어
+       전체·지역별 모두 ☆/★ 버튼의 X좌표가 0px 일렬로 맞는다.
+       고정(꼭 갈 곳) 표시는 고정된 곳만 가게 이름 바로 옆에 작은 흑백 압정(pin-ico)으로 붙는다. */
     var slotBtn = isWish
-      ? '<button class="pr-star pr-pin-btn' + (p.pinned ? ' on' : '') + '" type="button" data-pin-toggle="' + esc(p.id) + '"' +
-          ' aria-pressed="' + (p.pinned ? 'true' : 'false') + '"' +
-          ' aria-label="' + (p.pinned ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">📌</button>'
+      ? '<span class="pr-star pr-star-empty" aria-hidden="true"></span>'
       : '<button class="pr-star' + (p.revisit ? ' on' : '') + '" type="button" data-star-toggle="' + esc(p.id) + '"' +
           ' aria-pressed="' + (p.revisit ? 'true' : 'false') + '"' +
           ' aria-label="' + (p.revisit ? '맛있었던 집 별표 빼기' : '맛있었던 집으로 별표') + '">' +
           (p.revisit ? '★' : '☆') + '</button>';
     return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
       '<div class="pr-emoji">' + t.emoji + '</div>' +
-      '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
+      '<div class="pr-main"><div class="pr-name">' +
+      '<span class="pr-name-text">' + esc(p.name) + '</span>' +
+      (p.pinned ? pinIcoSvg() : '') + '</div>' +
       '<div class="pr-meta">' +
-      (p.pinned ? '<span class="pr-pin">📌 꼭 갈 곳</span> ' : '') +
       (p.revisit ? '<span class="pr-revisit">★ 맛있었던 집</span> ' : '') +
       (p.isChain ? '<span class="pr-chain">🏪 체인점</span> ' : '') +
       (p.type === 'restaurant' && p.cuisine ? '<span class="pr-cuisine">' + esc(p.cuisine) + '</span> ' : '') +
@@ -3316,7 +3321,7 @@
     renderSheet();
     if (filterPinned) { renderMap(); fitScopeView(); }
     refreshDetailIfOpen();
-    toast(p.pinned ? '📌 꼭 갈 곳으로 고정했어요' : '꼭 갈 곳 고정을 풀었어요', 1800);
+    toast(p.pinned ? '꼭 갈 곳으로 고정했어요' : '꼭 갈 곳 고정을 풀었어요', 1800);
     return !!p.pinned;
   }
 
@@ -3464,7 +3469,7 @@
     if (!list) return;
     var vis = visiblePlaces().slice().sort(placeOrder);
     var title = filterChain ? '🏪 체인점'
-      : filterPinned ? '📌 꼭 갈 곳'
+      : filterPinned ? '꼭 갈 곳'
       : filterRevisit ? '★ 맛있었던 집'
       : filterCat === 'visited' ? '다녀온 곳'
       : filterCat === 'wish' ? '가고 싶은 곳' : '내 장소';
@@ -3655,9 +3660,9 @@
     return html;
   }
 
-  /* 에디터·상세의 ‘📌 꼭 갈 곳’ 고정 토글 (가고 싶은 곳) */
+  /* 에디터·상세의 ‘꼭 갈 곳’ 고정 토글 (가고 싶은 곳) — 작은 흑백 압정 SVG + 글자 */
   function pinChipInner(on) {
-    return '<span class="c-emoji">📌</span> ' + (on ? '고정됨' : '꼭 갈 곳으로 고정');
+    return pinIcoSvg() + '<span>' + (on ? '고정됨' : '꼭 갈 곳으로 고정') + '</span>';
   }
   function pinToggleHtml() {
     var on = !!(draft && draft.pinned);
@@ -5299,13 +5304,13 @@
               '<div class="detail-sub">' + t.label +
               (p.type === 'restaurant' && p.cuisine ? ' <span class="detail-cuisine">' + esc(p.cuisine) + '</span>' : '') +
               (p.isChain ? ' <span class="detail-chain">🏪 체인점</span>' : '') +
-              (p.pinned ? ' <span class="detail-pin">📌 꼭 갈 곳</span>' : '') +
+              (p.pinned ? ' <span class="detail-pin">' + pinIcoSvg() + ' 꼭 갈 곳</span>' : '') +
               (p.revisit ? ' <span class="detail-revisit">★ 맛있었던 집</span>' : '') +
               ' · ' + (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
             (isWish
               ? '<button class="detail-star detail-pin-btn' + (p.pinned ? ' on' : '') + '" type="button" data-p="pin-top"' +
                   ' aria-pressed="' + (p.pinned ? 'true' : 'false') + '"' +
-                  ' aria-label="' + (p.pinned ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">📌</button>'
+                  ' aria-label="' + (p.pinned ? '꼭 갈 곳 고정 빼기' : '꼭 갈 곳으로 고정') + '">' + pinIcoSvg() + '</button>'
               : '<button class="detail-star' + (p.revisit ? ' on' : '') + '" type="button" data-p="star-top"' +
                   ' aria-pressed="' + (p.revisit ? 'true' : 'false') + '"' +
                   ' aria-label="' + (p.revisit ? '맛있었던 집 별표 빼기' : '맛있었던 집으로 별표') + '">' +

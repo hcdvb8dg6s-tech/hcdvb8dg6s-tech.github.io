@@ -261,7 +261,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   padding: 1px 5px !important;
   margin: 0 8px 4px 0 !important;
 }
-.leaflet-control-attribution a{ color: var(--ink-2) !important; }
+.leaflet-control-attribution a{ color: var(--ink-2) !important; pointer-events: none; cursor: default; text-decoration: none; }
 .map-fallback{
   position: absolute;
   inset: 0;
@@ -596,6 +596,13 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -.25px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.pr-name-text{
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -630,42 +637,52 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .place-row.is-wish .pr-badge{ color: var(--wish-2); background: var(--wish-bg); }
 
-/* 장소 행 고정 슬롯(.pr-star) — 가고 싶은 곳은 📌 고정, 다녀온 곳은 ☆/★ 맛있었던 집 */
+/* 장소 행 별표 슬롯(.pr-star) — 별표만! 다녀온 곳은 작은 ☆/★, 가고 싶은 곳은 빈 슬롯(같은 40px)
+   · 44px 높이로 터치 영역을 유지하고 별표 글자만 16px 로 줄인다
+   · 40px 고정 너비라 전체·지역별 모두 ☆/★ X좌표가 0px 일렬로 맞는다 */
 .pr-star{
-  flex: 0 0 44px;
-  width: 44px; height: 44px;
+  flex: 0 0 40px;
+  width: 40px; height: 44px;
   box-sizing: border-box;
   display: grid;
   place-items: center;
   border-radius: 12px;
   color: var(--ink-3);
-  font-size: 19px;
+  font-size: 16px;
   line-height: 1;
   transition: background .15s, color .15s, transform .12s;
 }
 .pr-star.on{ color: var(--gold); background: rgba(223,163,60,.14); }
-.pr-star.pr-pin-btn.on{ color: var(--wish-2); background: rgba(47,122,118,.14); }
+.pr-star-empty{ pointer-events: none; background: none; }
 .pr-star:active{ transform: scale(.9); }
-/* 📌 꼭 갈 곳 고정 (목록 배지 · 상세 배지 · 상세/편집기 토글) */
-.pr-pin{
+/* 꼭 갈 곳 고정 — 색 없는 작은 먹색(#6B655E) 압정 인라인 SVG (OS 빨간 📌 이모지 금지) */
+.pin-ico{
+  width: 12px; height: 12px;
+  flex: 0 0 auto;
   display: inline-block;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--wish-2);
-  background: var(--wish-bg);
-  vertical-align: 1px;
+  color: #6B655E;
+  fill: currentColor;
+  stroke: none;
+  vertical-align: -1px;
+  pointer-events: none;
 }
+.pill .pin-ico{ width: 11px; height: 11px; }
+.pill[aria-selected="true"] .pin-ico{ color: #FFF8F1; }
+.chip.pin-chip[aria-pressed="true"] .pin-ico{ color: var(--wish-2); }
+.detail-star.detail-pin-btn.on .pin-ico{ color: var(--wish-2); }
 .detail-pin{
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 6px;
   border-radius: 6px;
   font-size: 10.5px;
   font-weight: 700;
   color: var(--wish-2);
   background: var(--wish-bg);
+  vertical-align: 1px;
 }
+.detail-pin .pin-ico{ width: 11px; height: 11px; }
 .chip.pin-chip[aria-pressed="true"]{ background: rgba(47,122,118,.14); border-color: var(--wish); color: var(--wish-2); }
 .detail-star.detail-pin-btn.on{ color: var(--wish-2); border-color: rgba(47,122,118,.45); background: rgba(47,122,118,.14); }
 .detail-star{
