@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.26';
+  var APP_VERSION = '1.1.27';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -271,14 +271,14 @@
     neighbourhood: '동네', quarter: '동', suburb: '동·구역', hamlet: '마을',
     village: '마을', town: '읍·타운', city_district: '구역', borough: '구',
     municipality: '시', city: '도시', administrative: '행정구역',
-    county: '군', state: '주·도', province: '주·도', region: '광역'
+    county: '군', state: '주·도', province: '주·도', region: '광역', legal: '법정동'
   };
 
   /* 경계 후보로 인정할 OSM 타입 (건물·도로·역 같은 건 제외) */
   var ACCEPT_TYPES = {};
   ['administrative', 'city', 'town', 'village', 'hamlet', 'suburb', 'quarter',
    'neighbourhood', 'borough', 'city_district', 'municipality', 'county',
-   'state', 'province', 'region', 'district', 'island'].forEach(function (t) {
+   'state', 'province', 'region', 'district', 'island', 'legal'].forEach(function (t) {
     ACCEPT_TYPES[t] = true;
   });
 
@@ -320,6 +320,7 @@
   var bndLayer = null;
   var bndLayers = {};
   var markerRefs = {};
+  var chainMarkerRefs = {};  // 체인점 동네 대표 좌표에 찍는 이모지 핀 (경로키별)
   var selectedId = null;
   var filterCat = 'all';
   var filterType = 'all';
@@ -1853,6 +1854,7 @@
   var CHAIN_RK_PREFIX = 'r:';
   var chainRegionBusy = null;
   var chainRegionTried = {};
+  var chainPendingFit = null;      // 동네를 새로 담았을 때 경계를 받은 뒤 그 동네로 지도를 맞춘다
 
   function chainRegionIndexKey(path) { return CHAIN_RK_PREFIX + regionKey(path); }
 
@@ -2051,6 +2053,16 @@
           try { renderSheet(); } catch (e) {}
           if (filterChain) { try { fitScopeView(); } catch (e) {} }
         }
+        if (chainPendingFit) {
+          var pf = chainPendingFit;
+          chainPendingFit = null;
+          if (changed && map) {
+            try {
+              var full = [TOP_LABEL[regionPathTopKey(pf)]].concat(pf);
+              fitToRegion(placesInRegion(full), full);
+            } catch (e2) {}
+          }
+        }
         return changed;
       }
       var rp = todo[i++];
@@ -2070,6 +2082,7 @@
   function kickChainRegionBoundaries(paths) {
     if (paths && paths.length) {
       paths.forEach(function (rp) { delete chainRegionTried[regionKey(rp)]; });
+      chainPendingFit = paths[paths.length - 1];
     }
     try { return ensureChainRegionBoundaries(); } catch (e) { return null; }
   }
@@ -2080,6 +2093,28 @@
       if (typeof c[0] === 'number') { pts.push([c[1], c[0]]); return; }
       for (var i = 0; i < c.length; i++) walk(c[i]);
     })(g.coordinates);
+  }
+  /* 동네 경계의 중심 좌표 — 캐시에 남긴 Nominatim 대표 좌표를 먼저 쓰고, 없으면 도형의 가운데 */
+  function chainRegionPoint(path) {
+    var id = chainRegionCacheGet(path);
+    if (!id) return null;
+    var m = bmeta[id];
+    if (m && typeof m.lat === 'number' && typeof m.lon === 'number' &&
+        isFinite(m.lat) && isFinite(m.lon)) return [m.lat, m.lon];
+    var g = readBoundaryGeom(id);
+    if (!g) return null;
+    var pts = [];
+    pushGeomPoints(pts, g);
+    if (!pts.length) return null;
+    var minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    pts.forEach(function (pt) {
+      if (pt[0] < minLat) minLat = pt[0];
+      if (pt[0] > maxLat) maxLat = pt[0];
+      if (pt[1] < minLon) minLon = pt[1];
+      if (pt[1] > maxLon) maxLon = pt[1];
+    });
+    if (!isFinite(minLat) || !isFinite(minLon)) return null;
+    return [(minLat + maxLat) / 2, (minLon + maxLon) / 2];
   }
 
   /* ============================================================
@@ -2155,15 +2190,51 @@
     return m;
   }
 
+  /* 체인점 동네 대표 좌표에 찍는 핀 — 일반 지점 핀보다 작고 점선 테두리로 구분한다 */
+  function buildChainRegionMarker(p, path, lat, lon) {
+    var t = TYPES[p.type] || TYPES.other;
+    var cls = p.category === 'visited' ? 'visited' : 'wish';
+    var sel = selectedId === p.id ? ' selected' : '';
+    var label = chainRegionLabel(path);
+    var icon = L.divIcon({
+      className: 'pin-wrap',
+      html: '<div class="pin chain-region ' + cls + sel + '" data-chain-region-pin="' + esc(label) + '"><span>' + t.emoji + '</span></div>',
+      iconSize: [27, 27],
+      iconAnchor: [13.5, 13.5]
+    });
+    var m = L.marker([lat, lon], {
+      icon: icon, keyboard: false,
+      title: p.name + ' · ' + label, riseOnHover: true
+    });
+    m.on('click', function (ev) {
+      if (ev && ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent);
+      setSheet(false);
+      openPlaceDetail(p.id);
+    });
+    return m;
+  }
+
   function renderMarkers() {
     if (!markerLayer) return;
     markerLayer.clearLayers();
     markerRefs = {};
+    chainMarkerRefs = {};
     visiblePlaces().forEach(function (p) {
-      if (!hasCoords(p)) return;               // 위치 없는 체인점은 핀이 없어도 목록·상세·필터에는 그대로
-      var m = buildMarker(p);
-      markerRefs[p.id] = m;
-      markerLayer.addLayer(m);
+      if (hasCoords(p)) {
+        var m = buildMarker(p);
+        markerRefs[p.id] = m;
+        markerLayer.addLayer(m);
+      }
+      if (!p.isChain) return;
+      // 위치 없는 체인점도 고른 동네마다 중심 좌표에 이모지 핀을 찍는다
+      chainRegionsOf(p).forEach(function (rp) {
+        var pt = chainRegionPoint(rp);
+        if (!pt) return;
+        var key = p.id + '::' + regionKey(rp);
+        var cm = buildChainRegionMarker(p, rp, pt[0], pt[1]);
+        chainMarkerRefs[key] = cm;
+        markerLayer.addLayer(cm);
+      });
     });
   }
 
@@ -3277,8 +3348,7 @@
       if (p.city) meta.push(p.city);
       else if (p.bndName) meta.push(p.bndName);
     }
-    if (p.isChain && p.chainNote) meta.push(p.chainNote);
-    if (p.date) meta.push(fmtDay(p.date));
+    if (p.date && !isWish) meta.push(fmtDay(p.date));
     var st = p.rating ? '<span class="pr-stars">' + stars(p.rating) + '</span>' : '';
     var lkMark = safeLink(p.link)
       ? '<span class="pr-link" title="참고 링크 있음" aria-label="참고 링크 있음">' +
@@ -3720,8 +3790,6 @@
       btn.setAttribute('aria-pressed', String(on));
       btn.innerHTML = chainChipInner(on);
     }
-    var wrap = $('#e-chain-note-wrap');
-    if (wrap) { if (on) wrap.removeAttribute('hidden'); else wrap.setAttribute('hidden', ''); }
     var rwrap = $('#e-chain-region-wrap');
     if (rwrap) { if (on) rwrap.removeAttribute('hidden'); else rwrap.setAttribute('hidden', ''); }
     var loc = $('#e-loc');
@@ -4040,19 +4108,14 @@
             '<div class="field" id="e-chain-field">' +
               '<span class="field-label">체인점 <span class="field-opt">여러 지점 · 선택</span></span>' +
               '<div class="chips">' + chainToggleHtml() + '</div>' +
-              '<div class="chain-note-wrap" id="e-chain-note-wrap"' + (draft.isChain ? '' : ' hidden') + '>' +
-                '<input class="input" id="e-chain-note" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + CHAIN_NOTE_MAX + '" ' +
-                  'placeholder="예: 전국 · 강남/홍대/성수 등" value="' + esc(draft.chainNote || '') + '">' +
-              '</div>' +
               chainRegionFieldHtml() +
               '<div class="lk-hint-row"><span class="lk-hint">켜 두면 주소·좌표 없이 이름만으로 저장돼요. 지점을 하나하나 넣지 않고 브랜드 하나만 담아 두고 ‘체인점’ 칩으로 모아 봐요.</span></div>' +
             '</div>' +
             menuFieldHtml() +
             cuisineFieldHtml() +
-            '<div class="field" id="e-date-field">' +
-              '<label for="e-date" id="e-date-label">' +
-                (draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날') + '</label>' +
-              '<input class="input" id="e-date" type="date" value="' + esc(draft.date) + '">' +
+            '<div class="field" id="e-date-field"' + (draft.category === 'visited' ? '' : ' hidden') + '>' +
+              '<label for="e-date" id="e-date-label">다녀온 날</label>' +
+              '<input class="input" id="e-date" type="date" value="' + esc(draft.category === 'visited' ? draft.date : '') + '">' +
             '</div>' +
             '<div class="field">' +
               '<span class="field-label">별점</span>' +
@@ -4096,10 +4159,12 @@
     $$('#editor-modal .cat-card').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-cat') === draft.category));
     });
+    var df = $('#e-date-field');
+    if (df) { if (draft.category === 'visited') df.removeAttribute('hidden'); else df.setAttribute('hidden', ''); }
     var l = $('#e-date-label');
-    if (l) l.textContent = draft.category === 'visited' ? '다녀온 날' : '가고 싶은 날';
+    if (l) l.textContent = '다녀온 날';
     var d = $('#e-date');
-    if (d && !d.value) d.value = todayISO();
+    if (d && draft.category === 'visited' && !d.value) d.value = todayISO();
     refreshPinChip();
     refreshRevisitChip();
   }
@@ -4180,7 +4245,6 @@
     // 먹을 메뉴 칸 — 친 내용을 기억하고, Enter 로 바로 담는다
     modal.addEventListener('input', function (ev) {
       if (ev.target && ev.target.id === 'e-menu-input' && draft) draft.menuInput = ev.target.value;
-      if (ev.target && ev.target.id === 'e-chain-note' && draft) draft.chainNote = ev.target.value;
       if (ev.target && ev.target.id === 'e-chain-region-input' && draft) draft.regionInput = ev.target.value;
     });
     modal.addEventListener('keydown', function (ev) {
@@ -4537,11 +4601,9 @@
     var memoEl = $('#e-memo');
     var linkEl = $('#e-link');
     if (nameEl) draft.name = nameEl.value.trim();
-    if (dateEl) draft.date = dateEl.value;
+    if (dateEl && draft.category === 'visited') draft.date = dateEl.value;
     if (memoEl) draft.memo = memoEl.value.trim();
     if (linkEl) draft.link = linkEl.value;
-    var chainNoteEl = $('#e-chain-note');
-    if (chainNoteEl) draft.chainNote = chainNoteEl.value;
     // 동네 입력칸에 아직 ‘추가’를 안 누르고 적어 둔 게 있으면 함께 담는다
     var chainRegEl = $('#e-chain-region-input');
     if (chainRegEl) {
@@ -4587,6 +4649,7 @@
     } else {
       delete payload.starredMenus;             // 맛집·카페가 아니면 메뉴 별표도 두지 않음
     }
+    if (draft.category === 'wish') delete payload.date;   // 가고 싶은 곳은 날짜를 묻지 않는다 (기존 값은 수정 시 그대로 둠)
     if (draft.category === 'wish' && draft.pinned) payload.pinned = true;   // 꼭 갈 곳 — 가고 싶은 곳만, 없으면 필드를 두지 않음
     else delete payload.pinned;
     if (draft.category === 'visited' && draft.revisit) payload.revisit = true;  // 맛있었던 집 — 다녀온 곳만, 없으면 필드를 두지 않음
@@ -5274,7 +5337,7 @@
     } else if (p.boundaryId) {
       rows.push(['경계', '경계 정보를 불러오지 못했어요']);
     }
-    if (p.date) rows.push([isWish ? '가고 싶은 날' : '다녀온 날', esc(fmtDateLong(p.date))]);
+    if (p.date && !isWish) rows.push(['다녀온 날', esc(fmtDateLong(p.date))]);
     if (p.rating) rows.push(['별점', '<span style="color:var(--gold);letter-spacing:1px">' + stars(p.rating) + '</span>']);
     if (p.memo) rows.push(['메모', esc(p.memo)]);
 
@@ -8326,6 +8389,8 @@
           scope: function () { return filterScope; },
           visible: visiblePlaces,
           markers: function () { return Object.keys(markerRefs); },
+          chainMarkers: function () { return Object.keys(chainMarkerRefs); },
+          chainMarkerAt: function (key) { return chainMarkerRefs[key] || null; },
           boundaries: function () { return Object.keys(bndLayers); },
           renderSheet: renderSheet,
           renderMap: renderMap,
@@ -8468,6 +8533,7 @@
           missingRegionPaths: missingChainRegionPaths,
           regionBoundaryId: chainRegionCacheGet,
           regionBoundaryMeta: chainRegionMeta,
+          regionPoint: chainRegionPoint,
           regionLooseToken: regionLooseToken,
           focusRegion: focusChainRegion
         },

@@ -299,6 +299,26 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 .pin.selected{ transform: scale(1.22); }
 .pin.selected.visited{ box-shadow: 0 0 0 4px rgba(196,102,60,.22), 0 4px 10px rgba(52,33,20,.3); }
 .pin.selected.wish{ box-shadow: 0 0 0 4px rgba(47,122,118,.18), 0 4px 10px rgba(52,33,20,.24); }
+/* 체인점 동네 핀 — 일반 지점 핀보다 작고 점선 테두리로 구분 */
+.pin.chain-region{
+  width: 27px; height: 27px;
+  font-size: 13px;
+  border-width: 1.5px;
+  border-style: dashed;
+  opacity: .96;
+  box-shadow: 0 1px 5px rgba(52,33,20,.18);
+}
+.pin.chain-region.visited{
+  background: #FBEADF;
+  border-color: var(--visited);
+}
+.pin.chain-region.wish{
+  background: #FFFDFA;
+  border-color: var(--wish);
+}
+.pin.chain-region.selected{ transform: scale(1.2); }
+.pin.chain-region.selected.visited{ box-shadow: 0 0 0 3px rgba(196,102,60,.22), 0 2px 7px rgba(52,33,20,.24); }
+.pin.chain-region.selected.wish{ box-shadow: 0 0 0 3px rgba(47,122,118,.18), 0 2px 7px rgba(52,33,20,.20); }
 
 /* ── filters ─────────────────────────────────────────────── */
 #filters{
@@ -428,8 +448,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .pill.cat-chain[aria-selected="true"]{ background: var(--wish); border-color: var(--wish); color: #FFF8F1; }
 .chain-chip[aria-pressed="true"]{ background: rgba(47,122,118,.16); border-color: var(--wish); color: var(--wish-2); }
-.chain-note-wrap{ margin-top: 8px; }
-.chain-note-wrap[hidden]{ display: none; }
+.field[hidden]{ display: none; }
 .chain-region-wrap{ margin-top: 10px; }
 .chain-region-wrap[hidden]{ display: none; }
 .region-chip{
