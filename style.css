@@ -377,6 +377,30 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   color: #8A5A10;
   background: rgba(223,163,60,.20);
 }
+/* 🏪 체인점 (여러 지점) — 음식 종류 태그와 나란히 어울리는 틸 배지 */
+.pr-chain{
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--wish-2);
+  background: var(--wish-bg);
+  vertical-align: 1px;
+}
+.detail-chain{
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--wish-2);
+  background: var(--wish-bg);
+}
+.pill.cat-chain[aria-selected="true"]{ background: var(--wish); border-color: var(--wish); color: #FFF8F1; }
+.chain-chip[aria-pressed="true"]{ background: rgba(47,122,118,.16); border-color: var(--wish); color: var(--wish-2); }
+.chain-note-wrap{ margin-top: 8px; }
+.chain-note-wrap[hidden]{ display: none; }
 .pill .p-dot{
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--visited);

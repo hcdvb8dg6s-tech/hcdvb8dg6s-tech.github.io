@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.17';
+  var APP_VERSION = '1.1.18';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -48,6 +48,21 @@
      · 고르지 않아도 괜찮다 — 비어 있으면 필드 자체를 두지 않는다 */
   var CUISINES = ['한식', '일식', '중식', '양식', '분식', '아시안', '술집', '기타'];
   var CUISINE_MAX = 20;
+
+  /* ── 체인점 (여러 지점) ────────────────────────────────────
+     · place.isChain: true 로 브랜드 하나만 저장한다 — 없으면 필드 자체를 두지 않는다
+     · place.chainNote: 선택 한 줄 메모 (예: 전국 · 강남/홍대/성수 등)
+     · 체인점은 주소·좌표 없이도 저장할 수 있고, 그때는 지역 트리에서
+       ‘🏪 체인점 · 전국’ 갈래로 묶이고 도장깨기 숫자에는 넣지 않는다 */
+  var CHAIN_TOP_LABEL = '🏪 체인점 · 전국';
+  var CHAIN_NOTE_MAX = 60;
+  function cleanChainNote(v) { return txt(v, CHAIN_NOTE_MAX); }
+  function isChainFlag(v) { return v === true || v === 1 || v === 'true'; }
+  /* 좌표가 있는가 — 위치 없는 체인점은 lat·lon 이 null 이다 */
+  function hasCoords(p) {
+    return !!(p && typeof p.lat === 'number' && typeof p.lon === 'number' &&
+      isFinite(p.lat) && isFinite(p.lon));
+  }
   function cleanCuisine(v) {
     var s = txt(v, CUISINE_MAX);
     return CUISINES.indexOf(s) >= 0 ? s : '';
@@ -133,6 +148,7 @@
   var filterType = 'all';
   var filterCuisine = 'all';         // 맛집 음식 종류 서브 필터 ('all' | 한식 | 일식 …)
   var filterStar = false;            // ★ 꼭 갈 곳만 모아 보기 (다른 필터와 AND)
+  var filterChain = false;           // 🏪 체인점만 모아 보기 (다른 필터와 AND)
   var filterScope = 'all';           // 'all' | 'kr' | 'intl' — 지도·목록에 보여 줄 범위 (전체·국내·해외)
   var sheetExpanded = false;
   var currentTab = 'map';
@@ -319,8 +335,18 @@
       if (!p.id) p.id = uid('p');
       if (p.category !== 'visited' && p.category !== 'wish') p.category = 'visited';
       if (!TYPES[p.type]) p.type = 'other';
-      p.lat = +p.lat; p.lon = +p.lon;
-      if (!isFinite(p.lat) || !isFinite(p.lon)) { p.lat = HOME[0]; p.lon = HOME[1]; }
+      if (isChainFlag(p.isChain)) p.isChain = true;
+      else delete p.isChain;                                   // 체인점 아님은 필드를 두지 않음 (없으면 false)
+      if (p.isChain && p.chainNote != null) {
+        var cn = cleanChainNote(p.chainNote);
+        if (cn) p.chainNote = cn; else delete p.chainNote;
+      } else delete p.chainNote;
+      var latN = (p.lat === null || p.lat === undefined || p.lat === '') ? NaN : +p.lat;
+      var lonN = (p.lon === null || p.lon === undefined || p.lon === '') ? NaN : +p.lon;
+      if (!isFinite(latN) || !isFinite(lonN)) {
+        if (p.isChain) { p.lat = null; p.lon = null; }          // 체인점은 위치가 없어도 된다
+        else { p.lat = HOME[0]; p.lon = HOME[1]; }
+      } else { p.lat = latN; p.lon = lonN; }
       if (p.link != null) {
         var lk = safeLink(p.link);
         if (lk) p.link = lk; else delete p.link;   // 빈 값·쓸 수 없는 주소는 버림
@@ -1627,13 +1653,22 @@
     });
   }
 
+  /* 범위 필터(전체·국내·해외) — 위치 없는 ‘체인점 · 전국’은 국내로 본다 */
+  function inScope(p, scope) {
+    if (scope === 'all') return true;
+    var tk = regionTopKey(p);
+    if (tk === scope) return true;
+    return scope === 'kr' && tk === 'chain';
+  }
+
   function visiblePlaces() {
     return state.places.filter(function (p) {
-      if (filterScope !== 'all' && regionTopKey(p) !== filterScope) return false;
+      if (filterScope !== 'all' && !inScope(p, filterScope)) return false;
       if (filterCat !== 'all' && p.category !== filterCat) return false;
       if (filterType !== 'all' && p.type !== filterType) return false;
       if (filterCuisine !== 'all' && !(p.type === 'restaurant' && p.cuisine === filterCuisine)) return false;
       if (filterStar && !p.starred) return false;
+      if (filterChain && !p.isChain) return false;
       return true;
     });
   }
@@ -1662,6 +1697,7 @@
     markerLayer.clearLayers();
     markerRefs = {};
     visiblePlaces().forEach(function (p) {
+      if (!hasCoords(p)) return;               // 위치 없는 체인점은 핀이 없어도 목록·상세·필터에는 그대로
       var m = buildMarker(p);
       markerRefs[p.id] = m;
       markerLayer.addLayer(m);
@@ -1712,6 +1748,7 @@
   }
 
   function fitToPlaces(list) {
+    list = (list || []).filter(hasCoords);
     if (!list.length) return;
     if (list.length === 1) { map.setView([list[0].lat, list[0].lon], 14); return; }
     var pts = list.map(function (p) { return [p.lat, p.lon]; });
@@ -1720,7 +1757,7 @@
   }
 
   function flyToPlace(p) {
-    if (!map || !p) return;
+    if (!map || !p || !hasCoords(p)) return;
     map.flyTo([p.lat, p.lon], Math.max(map.getZoom(), 15), { duration: 0.6 });
   }
 
@@ -1761,7 +1798,7 @@
      — 범위 안에 보이는 곳이 있으면 그곳들에, 없으면 범위 전체(대한민국 · 세계)에 */
   function fitScopeView() {
     if (!map) return;
-    var vis = visiblePlaces();
+    var vis = visiblePlaces().filter(hasCoords);      // 위치 없는 체인점은 지도 맞춤에서 빠진다
     if (filterScope === 'kr') {
       if (vis.length) fitToPlaces(vis); else flyToKorea();
     } else if (filterScope === 'intl') {
@@ -1797,6 +1834,7 @@
     var catBox = $('#cat-pills');
     if (catBox) {
       var starN = state.places.filter(function (p) { return p.starred; }).length;
+      var chainN = state.places.filter(function (p) { return p.isChain; }).length;
       catBox.innerHTML = CAT_FILTERS.map(function (pair) {
         var v = pair[0], label = pair[1];
         var on = filterCat === v;
@@ -1806,7 +1844,10 @@
       }).join('') +
         '<button class="pill cat-star" role="tab" type="button" aria-selected="' + filterStar +
           '" data-star-filter="1" aria-label="꼭 갈 곳만 모아 보기">★ 꼭 갈 곳' +
-          (starN ? ' ' + starN : '') + '</button>';
+          (starN ? ' ' + starN : '') + '</button>' +
+        '<button class="pill cat-chain" role="tab" type="button" aria-selected="' + filterChain +
+          '" data-chain-filter="1" aria-label="체인점만 모아 보기">🏪 체인점' +
+          (chainN ? ' ' + chainN : '') + '</button>';
     }
     var typeBox = $('#type-pills');
     if (typeBox) {
@@ -2078,8 +2119,17 @@
     return isFinite(la) && isFinite(lo) && la > 33 && la < 39.5 && lo > 124 && lo < 132.5;
   }
 
+  /* 위치·지역 단서가 없는 체인점 — 지역 트리에서 ‘🏪 체인점 · 전국’ 갈래로 묶는다 */
+  function isNationwideChain(p) {
+    if (!p || !p.isChain) return false;
+    if (hasCoords(p)) return false;
+    if (String(p.addr || '').trim()) return false;
+    return !regionOfPlace(p).length;
+  }
+
   function regionTopKey(p) {
     if (!p) return 'intl';
+    if (isNationwideChain(p)) return 'chain';
     var cc = String(p.cc || '').toLowerCase();
     if (cc) return cc === 'kr' ? 'kr' : 'intl';
     if (isKoreanPlace(p)) return 'kr';
@@ -2087,17 +2137,22 @@
     return 'intl';
   }
 
-  function regionTopLabel(p) { return TOP_LABEL[regionTopKey(p)]; }
+  function regionTopLabel(p) {
+    var k = regionTopKey(p);
+    return k === 'chain' ? CHAIN_TOP_LABEL : TOP_LABEL[k];
+  }
 
-  /* 최상위 라벨(‘🇰🇷 국내’ · ‘✈️ 해외’) → 키, 아니면 '' */
+  /* 최상위 라벨(‘🇰🇷 국내’ · ‘✈️ 해외’ · ‘🏪 체인점 · 전국’) → 키, 아니면 '' */
   function topKeyOfLabel(label) {
     var s = String(label == null ? '' : label).trim();
+    if (s === CHAIN_TOP_LABEL) return 'chain';
     for (var i = 0; i < REGION_TOPS.length; i++) if (REGION_TOPS[i].label === s) return REGION_TOPS[i].key;
     return '';
   }
 
   function topIndexOf(label) {
     var s = String(label == null ? '' : label).trim();
+    if (s === CHAIN_TOP_LABEL) return REGION_TOPS.length;     // 국내 · 해외 다음
     for (var i = 0; i < REGION_TOPS.length; i++) if (REGION_TOPS[i].label === s) return i;
     return 99;
   }
@@ -2121,10 +2176,15 @@
       return null;
     }
     (list || []).forEach(function (p) {
-      var top = regionTopKey(p);
       var path = regionOfPlace(p);
-      if (!path.length) path = ['지역 미정'];
-      var full = [TOP_LABEL[top]].concat(path);      // 국내/해외 를 맨 위에 얹는다
+      var full;
+      if (isNationwideChain(p)) {
+        full = [CHAIN_TOP_LABEL];                   // 위치 없는 체인점은 ‘체인점 · 전국’ 아래로
+      } else {
+        if (!path.length) path = ['지역 미정'];
+        full = [regionTopLabel(p)].concat(path);    // 국내/해외 를 맨 위에 얹는다
+      }
+      var top = regionTopKey(p);
       var arr = roots, walk = [];
       for (var d = 0; d < full.length; d++) {
         var label = full[d];
@@ -2209,7 +2269,7 @@
   function regionFitPoints(list) {
     var pts = [];
     (list || []).forEach(function (p) {
-      if (isFinite(p.lat) && isFinite(p.lon)) pts.push([p.lat, p.lon]);
+      if (hasCoords(p)) pts.push([p.lat, p.lon]);
       if (!p.boundaryId) return;
       var g = readBoundaryGeom(p.boundaryId);
       if (!g) return;
@@ -2280,8 +2340,12 @@
   /* 새로 담은 곳이 바로 보이도록 그 지역을 펼쳐 둔다 (국내/해외부터) */
   function openRegionPath(p) {
     if (!p) return;
-    var path = regionOfPlace(p);
-    var full = [regionTopLabel(p)].concat(path.length ? path : ['지역 미정']);
+    var full;
+    if (isNationwideChain(p)) full = [CHAIN_TOP_LABEL];
+    else {
+      var path = regionOfPlace(p);
+      full = [regionTopLabel(p)].concat(path.length ? path : ['지역 미정']);
+    }
     for (var d = 1; d <= full.length; d++) regionOpen[regionKey(full.slice(0, d))] = true;
   }
 
@@ -2365,7 +2429,8 @@
         countries: [], visitedCountries: [], wishCountries: [],
         visitedCountryCount: 0, wishCountryCount: 0, totalCountries: 0,
         visitedCityCount: 0
-      }
+      },
+      chain: 0                                          // 위치 없는 체인점 — 도장 숫자에는 넣지 않는다
     };
     var sidoMap = {}, countryMap = {}, dongs = {}, cities = {};
 
@@ -2379,6 +2444,7 @@
     places.forEach(function (p) {
       var visited = p.category === 'visited';
       if (visited) out.visited++; else out.wish++;
+      if (regionTopKey(p) === 'chain') { out.chain++; return; }   // 시·도 · 나라 도장에는 넣지 않음
       if (regionTopKey(p) === 'kr') {
         out.kr.places++;
         if (visited) out.kr.visitedPlaces++; else out.kr.wishPlaces++;
@@ -2499,7 +2565,7 @@
     var want = String(name == null ? '' : name);
     return (state.places || []).filter(function (p) {
       if (kind === 'kr') return regionTopKey(p) === 'kr' && (stampSidoOf(p) || '지역 미정') === want;
-      return regionTopKey(p) !== 'kr' && stampCountryOf(p) === want;
+      return regionTopKey(p) === 'intl' && stampCountryOf(p) === want;
     });
   }
 
@@ -2519,6 +2585,7 @@
       if (p.city) meta.push(p.city);
       else if (p.bndName) meta.push(p.bndName);
     }
+    if (p.isChain && p.chainNote) meta.push(p.chainNote);
     if (p.date) meta.push(fmtDay(p.date));
     var st = p.rating ? '<span class="pr-stars">' + stars(p.rating) + '</span>' : '';
     var lkMark = safeLink(p.link)
@@ -2529,7 +2596,9 @@
     return '<li class="place-row' + (isWish ? ' is-wish' : '') + '" data-id="' + esc(p.id) + '">' +
       '<div class="pr-emoji">' + t.emoji + '</div>' +
       '<div class="pr-main"><div class="pr-name">' + esc(p.name) + '</div>' +
-      '<div class="pr-meta">' + (p.type === 'restaurant' && p.cuisine ? '<span class="pr-cuisine">' + esc(p.cuisine) + '</span> ' : '') +
+      '<div class="pr-meta">' +
+      (p.isChain ? '<span class="pr-chain">🏪 체인점</span> ' : '') +
+      (p.type === 'restaurant' && p.cuisine ? '<span class="pr-cuisine">' + esc(p.cuisine) + '</span> ' : '') +
       esc(meta.join(' · ')) + '</div></div>' +
       '<button class="pr-star' + (p.starred ? ' on' : '') + '" type="button" data-star-toggle="' + esc(p.id) + '"' +
         ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
@@ -2567,7 +2636,8 @@
     var list = $('#place-list');
     if (!list) return;
     var vis = visiblePlaces().slice().sort(placeOrder);
-    var title = filterStar ? '★ 꼭 갈 곳'
+    var title = filterChain ? '🏪 체인점'
+      : filterStar ? '★ 꼭 갈 곳'
       : filterCat === 'visited' ? '다녀온 곳'
       : filterCat === 'wish' ? '가고 싶은 곳' : '내 장소';
     var titleEl = $('#sheet-title');
@@ -2645,7 +2715,7 @@
       type: 'restaurant', category: 'wish',
       date: '', rating: 0, memo: '', link: '',
       menus: [], menuInput: '',
-      starred: false, cuisine: '',
+      starred: false, cuisine: '', isChain: false, chainNote: '',
       boundaryId: null, bndName: '', bndLevel: '',
       addr: '', country: '', cc: '', city: '', candidates: null, addrObj: null
     };
@@ -2660,6 +2730,7 @@
         link: place.link || '',
         menus: Array.isArray(place.menus) ? place.menus.slice() : [], menuInput: '',
         starred: !!place.starred, cuisine: place.cuisine || '',
+        isChain: !!place.isChain, chainNote: place.chainNote || '',
         boundaryId: place.boundaryId || null,
         bndName: place.bndName || '', bndLevel: place.bndLevel || '',
         addr: place.addr || '', country: place.country || '',
@@ -2692,6 +2763,7 @@
 
   function locLineHtml() {
     if (!draft || draft.lat == null) {
+      if (draft && draft.isChain) return '<span class="dot"></span>체인점 · 위치는 비워 두어도 돼요';
       return '<span class="dot"></span>아직 위치를 정하지 않았어요';
     }
     var txt = draft.addr || (draft.lat.toFixed(4) + ', ' + draft.lon.toFixed(4));
@@ -2764,6 +2836,30 @@
     var on = !!draft.starred;
     btn.setAttribute('aria-pressed', String(on));
     btn.innerHTML = starChipInner(on);
+  }
+
+  /* 에디터의 ‘🏪 체인점 (여러 지점)’ 토글 — 켜면 주소·좌표 없이도 저장된다 */
+  function chainChipInner(on) {
+    return '<span class="c-emoji">🏪</span>체인점 (여러 지점)' + (on ? ' ✓' : '');
+  }
+  function chainToggleHtml() {
+    var on = !!(draft && draft.isChain);
+    return '<button class="chip chain-chip" type="button" data-e="chain" aria-pressed="' + on + '">' +
+      chainChipInner(on) + '</button>';
+  }
+  function refreshChainChip() {
+    var modal = $('#editor-modal');
+    if (!modal || !draft) return;
+    var btn = modal.querySelector('[data-e="chain"]');
+    var on = !!draft.isChain;
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(on));
+      btn.innerHTML = chainChipInner(on);
+    }
+    var wrap = $('#e-chain-note-wrap');
+    if (wrap) { if (on) wrap.removeAttribute('hidden'); else wrap.setAttribute('hidden', ''); }
+    var loc = $('#e-loc');
+    if (loc) loc.innerHTML = locLineHtml();
   }
 
   /* ── 에디터의 ‘먹을 메뉴’ 칸 (맛집 · 카페일 때만) ─────────── */
@@ -2912,6 +3008,15 @@
               '<span class="field-label">유형</span>' +
               '<div class="chips">' + typeChips + '</div>' +
             '</div>' +
+            '<div class="field" id="e-chain-field">' +
+              '<span class="field-label">체인점 <span class="field-opt">여러 지점 · 선택</span></span>' +
+              '<div class="chips">' + chainToggleHtml() + '</div>' +
+              '<div class="chain-note-wrap" id="e-chain-note-wrap"' + (draft.isChain ? '' : ' hidden') + '>' +
+                '<input class="input" id="e-chain-note" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + CHAIN_NOTE_MAX + '" ' +
+                  'placeholder="예: 전국 · 강남/홍대/성수 등" value="' + esc(draft.chainNote || '') + '">' +
+              '</div>' +
+              '<div class="lk-hint-row"><span class="lk-hint">켜 두면 주소·좌표 없이 이름만으로 저장돼요. 지점을 하나하나 넣지 않고 브랜드 하나만 담아 두고 ‘체인점’ 칩으로 모아 봐요.</span></div>' +
+            '</div>' +
             menuFieldHtml() +
             cuisineFieldHtml() +
             '<div class="field" id="e-date-field">' +
@@ -2992,6 +3097,7 @@
         else if (act === 'bnd-retry') retryBoundary();
         else if (act === 'menu-add') addMenuFromEditor();
         else if (act === 'star') { draft.starred = !draft.starred; refreshStarChip(); }
+        else if (act === 'chain') { draft.isChain = !draft.isChain; refreshChainChip(); }
         return;
       }
       var menuRem = ev.target.closest('[data-menu-remove]');
@@ -3029,6 +3135,7 @@
     // 먹을 메뉴 칸 — 친 내용을 기억하고, Enter 로 바로 담는다
     modal.addEventListener('input', function (ev) {
       if (ev.target && ev.target.id === 'e-menu-input' && draft) draft.menuInput = ev.target.value;
+      if (ev.target && ev.target.id === 'e-chain-note' && draft) draft.chainNote = ev.target.value;
     });
     modal.addEventListener('keydown', function (ev) {
       if (ev.target && ev.target.id === 'e-menu-input' && ev.key === 'Enter') {
@@ -3379,6 +3486,8 @@
     if (dateEl) draft.date = dateEl.value;
     if (memoEl) draft.memo = memoEl.value.trim();
     if (linkEl) draft.link = linkEl.value;
+    var chainNoteEl = $('#e-chain-note');
+    if (chainNoteEl) draft.chainNote = chainNoteEl.value;
     // 메뉴 칸에 아직 ‘추가’를 안 누르고 적어 둔 게 있으면 함께 담는다
     var menuEl = $('#e-menu-input');
     if (menuEl && isMenuType(draft.type)) {
@@ -3388,7 +3497,13 @@
     }
 
     if (!draft.name) { toast('장소 이름을 적어 주세요'); if (nameEl) nameEl.focus(); return; }
-    if (draft.lat == null || draft.lon == null) { toast('위치를 먼저 골라 주세요'); return; }
+    var coordsOk = draft.lat != null && draft.lon != null && isFinite(draft.lat) && isFinite(draft.lon);
+    if (draft.isChain) {
+      // 체인점은 주소·좌표가 필수가 아니다 — 둘 다 없으면 위치 없는 체인점으로 저장
+      if (!coordsOk) { draft.lat = null; draft.lon = null; }
+    } else if (!coordsOk) {
+      toast('위치를 먼저 골라 주세요'); return;
+    }
 
     var link = normalizeLink(draft.link);
     if (link === null) {
@@ -3411,6 +3526,11 @@
       var cu = cleanCuisine(draft.cuisine);
       if (cu) payload.cuisine = cu;             // 음식 종류는 선택 — 없으면 필드를 두지 않음
     }
+    if (draft.isChain) {
+      payload.isChain = true;                  // 체인점 아님은 필드 자체를 두지 않음
+      var cn = cleanChainNote(draft.chainNote);
+      if (cn) payload.chainNote = cn;           // 한 줄 메모는 선택
+    }
     payload.updatedAt = now;
 
     var before = draft.id
@@ -3426,35 +3546,41 @@
         if (isMenuType(draft.type) && !payload.menus) delete merged.menus;   // 맛집·카페에서 메뉴를 다 뺐을 때
         if (!payload.starred) delete merged.starred;                         // 별표를 뺐을 때
         if (draft.type === 'restaurant' && !payload.cuisine) delete merged.cuisine;  // 음식 종류를 비웠을 때
+        if (!payload.isChain) delete merged.isChain;                         // 체인점을 끄면 필드를 남기지 않는다
+        if (!payload.chainNote) delete merged.chainNote;
+        if (payload.lat == null) { merged.lat = null; merged.lon = null; }   // 위치를 비운 체인점
         merged.serverOwned = false;      // 지유가 직접 고쳤으니 비서 쪽 내용으로 덮지 않는다
         state.places[i] = merged;
         saved = merged;
-        if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
+        if (payload.boundaryId && hasCoords(merged)) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
       }
     } else {
       payload.id = uid('p');
       payload.createdAt = now;
       state.places.push(payload);
       saved = payload;
-      if (payload.boundaryId) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
+      if (payload.boundaryId && hasCoords(payload)) rememberCoord(payload.lat, payload.lon, payload.boundaryId);
     }
 
     // 지역 계층은 주소에서 다시 계산한다 (주소를 고치면 동네도 따라 바뀌게)
     if (saved) {
       var addrChanged = !before || normName(before.addr) !== normName(saved.addr);
-      saved.region = addrChanged ? deriveRegion(saved) : regionOfPlace(saved);
-      openRegionPath(saved);           // 담은 곳의 지역을 펼져 둔다
+      var rg = addrChanged ? deriveRegion(saved) : regionOfPlace(saved);
+      if (rg.length) saved.region = rg; else delete saved.region;
+      openRegionPath(saved);           // 담은 곳의 지역을 펼쳐 둔다
     }
 
     saveState();
     var wasNew = !draft.id;
     var lat = draft.lat, lon = draft.lon, newId = draft.id || payload.id;
+    var canFly = lat != null && lon != null && isFinite(lat) && isFinite(lon);
     closeEditor();
     setSheet(false);
     selectedId = newId;
+    renderFilters();
     renderSheet();
     renderMap();
-    if (wasNew && map) { map.flyTo([lat, lon], Math.max(map.getZoom(), 15), { duration: 0.7 }); }
+    if (wasNew && map && canFly) { map.flyTo([lat, lon], Math.max(map.getZoom(), 15), { duration: 0.7 }); }
     toast(wasNew ? '지도에 담았어요' : '수정했어요');
     if (currentTab === 'trip') renderTrip();
   }
@@ -3534,15 +3660,18 @@
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     var name = txt(raw.name, 120);
     if (!name) return null;
-    var lat = Number(raw.lat), lon = Number(raw.lon);
-    if (!isFinite(lat) || !isFinite(lon)) return null;
-    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-    if (lat === 0 && lon === 0) return null;              // 빈 좌표
+    var chain = isChainFlag(raw.isChain);
+    var hasLatLon = !(raw.lat === null || raw.lat === undefined || raw.lat === '' ||
+      raw.lon === null || raw.lon === undefined || raw.lon === '');
+    var lat = hasLatLon ? Number(raw.lat) : NaN, lon = hasLatLon ? Number(raw.lon) : NaN;
+    var coordOk = hasLatLon && isFinite(lat) && isFinite(lon) &&
+      lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && !(lat === 0 && lon === 0);
+    if (!coordOk && !chain) return null;               // 좌표가 없을 수 있는 건 체인점뿐
 
     var p = {
       name: name,
-      lat: Math.round(lat * 1e6) / 1e6,
-      lon: Math.round(lon * 1e6) / 1e6,
+      lat: coordOk ? Math.round(lat * 1e6) / 1e6 : null,
+      lon: coordOk ? Math.round(lon * 1e6) / 1e6 : null,
       type: TYPES[raw.type] ? raw.type : 'other',
       category: (raw.category === 'visited' || raw.category === 'wish') ? raw.category : 'wish',
       addr: txt(raw.addr, 200),
@@ -3554,6 +3683,11 @@
       boundaryId: null
     };
     if (!p.region.length) delete p.region;
+    if (chain) {
+      p.isChain = true;
+      var cnote = cleanChainNote(raw.chainNote);
+      if (cnote) p.chainNote = cnote;
+    }
     var link = normalizeLink(raw.link);        // http(s) 만 — javascript: 등은 버림
     if (link) p.link = link;
     var menus = cleanMenuList(raw.menus);
@@ -3574,12 +3708,17 @@
     return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  /* 같은 이름 + 0.0005° 이내면 이미 담긴 곳 */
+  /* 같은 이름 + 0.0005° 이내면 이미 담긴 곳 (위치 없는 체인점은 이름만으로) */
   function findSavedPlace(name, lat, lon) {
     var n = normName(name);
     for (var i = 0; i < state.places.length; i++) {
       var p = state.places[i];
       if (normName(p.name) !== n) continue;
+      if (lat == null || lon == null) {
+        if (!hasCoords(p) && p.isChain) return p;
+        continue;
+      }
+      if (!hasCoords(p)) continue;
       if (Math.abs(p.lat - lat) < 0.0005 && Math.abs(p.lon - lon) < 0.0005) return p;
     }
     return null;
@@ -3660,6 +3799,7 @@
       if (i >= list.length) return Promise.resolve(got);
       var p = list[i++];
       if (p.boundaryId) return step();
+      if (!hasCoords(p)) return step();          // 위치 없는 체인점은 경계를 칠하지 않는다
       var cached = lookupBoundaryNear(p.lat, p.lon) || cachedBoundaryAt(p.lat, p.lon);
       if (cached) {
         p.boundaryId = cached;
@@ -3717,7 +3857,8 @@
       p.id = uid('p');
       p.createdAt = now;
       p.updatedAt = now;
-      p.region = regionOfPlace(p);
+      var pr = regionOfPlace(p);
+      if (pr.length) p.region = pr;
       state.places.push(p);
       added.push(p);
     });
@@ -3732,10 +3873,11 @@
       renderSheet();
       renderMap();
       if (map) {
-        if (added.length === 1) flyToPlace(added[0]);
-        else {
+        var withPts = added.filter(hasCoords);
+        if (withPts.length === 1) flyToPlace(withPts[0]);
+        else if (withPts.length > 1) {
           try {
-            var b = L.latLngBounds(added.map(function (p) { return [p.lat, p.lon]; }));
+            var b = L.latLngBounds(withPts.map(function (p) { return [p.lat, p.lon]; }));
             if (b && b.isValid && b.isValid()) map.fitBounds(b.pad(0.6), { maxZoom: 15 });
           } catch (e) {}
         }
@@ -3920,7 +4062,11 @@
     var b = p.boundaryId ? bmeta[p.boundaryId] : null;
     var rows = [];
 
-    rows.push(['위치', esc(p.addr || (p.lat.toFixed(4) + ', ' + p.lon.toFixed(4)))]);
+    var locText = hasCoords(p)
+      ? esc(p.addr || (p.lat.toFixed(4) + ', ' + p.lon.toFixed(4)))
+      : esc(p.addr || (p.isChain ? '전국 (여러 지점)' : '위치 미정'));
+    rows.push(['위치', locText]);
+    if (p.isChain) rows.push(['체인점', '🏪 여러 지점' + (p.chainNote ? ' · ' + esc(p.chainNote) : '')]);
     if (b && b.name) {
       rows.push(['경계', esc(b.name) + ' · ' + esc(LEVEL_LABEL[b.level] || b.level || '')]);
     } else if (p.boundaryId) {
@@ -3955,6 +4101,7 @@
             '<div><div class="detail-name">' + esc(p.name) + '</div>' +
               '<div class="detail-sub">' + t.label +
               (p.type === 'restaurant' && p.cuisine ? ' <span class="detail-cuisine">' + esc(p.cuisine) + '</span>' : '') +
+              (p.isChain ? ' <span class="detail-chain">🏪 체인점</span>' : '') +
               ' · ' + (isWish ? '가고 싶은 곳' : '다녀온 곳') + '</div></div>' +
             '<button class="detail-star' + (p.starred ? ' on' : '') + '" type="button" data-p="star"' +
               ' aria-pressed="' + (p.starred ? 'true' : 'false') + '"' +
@@ -3970,7 +4117,7 @@
           detailMenusHtml(p) +
           detailShopHtml(p) +
           linkHtml +
-          (!p.boundaryId || !b
+          (hasCoords(p) && (!p.boundaryId || !b)
             ? '<button class="link-btn" type="button" data-p="rebnd">이 장소의 경계 다시 찾기 →</button>'
             : '') +
           '<div class="detail-actions">' +
@@ -4039,6 +4186,7 @@
 
   function refetchBoundary(p) {
     closeDetail();
+    if (!hasCoords(p)) { toast('위치가 없는 장소는 경계를 찾을 수 없어요'); return; }
     toast('경계를 다시 찾는 중…', 1600);
     resolveBoundary(p.lat, p.lon, { cc: p.cc, addr: null }).then(function (res) {
       if (!res.chosen) { toast('경계를 찾지 못했어요'); return; }
@@ -5561,7 +5709,7 @@
 
       normalizeState();
       state.places.forEach(function (p) {
-        if (p.boundaryId && bmeta[p.boundaryId]) bindex[coordKey(p.lat, p.lon)] = p.boundaryId;
+        if (p.boundaryId && bmeta[p.boundaryId] && hasCoords(p)) bindex[coordKey(p.lat, p.lon)] = p.boundaryId;
       });
       lsSet(K_BINDEX, bindex);
 
@@ -6023,7 +6171,8 @@
   var serverSyncReady = false;        // 첫 클라우드 복원 판단이 끝나기 전에는 건드리지 않는다
   var serverBndTried = {};            // 이번에 앱을 열어 둔 동안 경계 조회를 시도한 장소
   var SERVER_FIELDS = ['name', 'type', 'category', 'addr', 'memo', 'link',
-    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starred', 'cuisine'];
+    'date', 'rating', 'country', 'cc', 'city', 'region', 'menus', 'starred', 'cuisine',
+    'isChain', 'chainNote'];
   /* 배열(region)은 빈 값 판정을 따로 한다 */
   function serverFieldEmpty(v) {
     if (v === undefined || v === null || v === '') return true;
@@ -6031,8 +6180,9 @@
     return false;
   }
 
-  /* 두 점 사이 거리 (m) — 중복 판정용 */
+  /* 두 점 사이 거리 (m) — 중복 판정용 (위치 없는 체인점은 무한대) */
   function metersApart(a, b) {
+    if (!hasCoords(a) || !hasCoords(b)) return Infinity;
     var dLat = (a.lat - b.lat) * 111320;
     var dLon = (a.lon - b.lon) * 111320 * Math.cos((a.lat + b.lat) / 2 * Math.PI / 180);
     return Math.sqrt(dLat * dLat + dLon * dLon);
@@ -6047,6 +6197,7 @@
       if (srcId && q.srcId === srcId) return q;                 // 비서가 붙인 id 그대로
       if (!n) continue;
       var qn = normName(q.name);
+      if (qn === n && !hasCoords(fresh) && !hasCoords(q)) return q;   // 위치 없는 체인점은 이름으로
       var near = metersApart(q, fresh);
       if (qn === n && near < 1000) return q;                    // 같은 이름 · 1km 안쪽 (같은 곳을 다르게 찍은 경우)
       if (near < 200 && (qn.indexOf(n) >= 0 || n.indexOf(qn) >= 0)) return q;  // 이름이 겹쳐 보이는 같은 자리
@@ -6066,7 +6217,8 @@
     SERVER_FIELDS.forEach(function (k) {
       if (!serverFieldEmpty(fresh[k])) dst[k] = fresh[k];
     });
-    if (Math.abs(dst.lat - fresh.lat) > 0.0004 || Math.abs(dst.lon - fresh.lon) > 0.0004) {
+    if (hasCoords(fresh) && (!hasCoords(dst) ||
+        Math.abs(dst.lat - fresh.lat) > 0.0004 || Math.abs(dst.lon - fresh.lon) > 0.0004)) {
       // 자리가 크게 바뀌었으면 경계도 다시 찾는다
       dst.lat = fresh.lat; dst.lon = fresh.lon;
       dst.boundaryId = null; dst.bndName = ''; dst.bndLevel = '';
@@ -6113,7 +6265,7 @@
     if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
     var todo = [], now = Date.now(), noted = false;
     list.forEach(function (p) {
-      if (!p || p.boundaryId || serverBndTried[p.id]) return;
+      if (!p || !hasCoords(p) || p.boundaryId || serverBndTried[p.id]) return;
       var key = p.srcId || p.id;
       var tried = +state.bndTry[key] || 0;
       if (tried && now - tried < BND_RETRY_MS) return;      // 최근에 해 봤으면 건너뛴다
@@ -6170,7 +6322,7 @@
           : '비서가 담아 둔 새 장소 ' + res.added.length + '곳을 가져왔어요', 3200);
       }
       // 비서가 담아 준 곳 중 경계가 아직 빈 곳은 조용히 채운다 (이번에 한 번만 시도)
-      var need = state.places.filter(function (p) { return p.srcId && !p.boundaryId; });
+      var need = state.places.filter(function (p) { return p.srcId && !p.boundaryId && hasCoords(p); });
       if (need.length) { try { fillServerBoundaries(need); } catch (e) {} }
       return grew || res.changed.length > 0;
     }, function () { return false; })            // 인터넷이 끊겼거나 못 받음
@@ -6466,6 +6618,17 @@
           if (sheetExpanded) setSheet(false);
           return;
         }
+        var cb = ev.target.closest('[data-chain-filter]');
+        if (cb) {
+          filterChain = !filterChain;
+          selectedId = null;
+          renderFilters();
+          renderSheet();
+          renderMap();
+          fitScopeView();
+          if (sheetExpanded) setSheet(false);
+          return;
+        }
         var b = ev.target.closest('[data-cat-filter]');
         if (!b) return;
         filterCat = b.getAttribute('data-cat-filter');
@@ -6717,7 +6880,7 @@
           reset: function () {
             state = { version: 1, places: [], trips: [], settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
-            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterStar = false; filterCuisine = 'all';
+            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterStar = false; filterCuisine = 'all'; filterChain = false;
           },
           setState: function (s) { state = s; normalizeState(); },
           getState: function () { return state; },
@@ -6732,6 +6895,8 @@
           starFilter: function () { return filterStar; },
           setCuisineFilter: function (v) { filterCuisine = v || 'all'; },
           cuisineFilter: function () { return filterCuisine; },
+          setChainFilter: function (v) { filterChain = !!v; },
+          chainFilter: function () { return filterChain; },
           toggleStar: togglePlaceStar,
           placeOrder: placeOrder,
           setScope: function (s) { filterScope = (s === 'kr' || s === 'intl') ? s : 'all'; },
@@ -6832,6 +6997,13 @@
         cuisine: {
           list: CUISINES,
           clean: cleanCuisine
+        },
+        chain: {
+          topLabel: CHAIN_TOP_LABEL,
+          noteMax: CHAIN_NOTE_MAX,
+          cleanNote: cleanChainNote,
+          hasCoords: hasCoords,
+          nationwide: isNationwideChain
         },
         shop: {
           url: SERVER_SHOPPING_URL,
