@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.27';
+  var APP_VERSION = '1.1.28';
 
   /* ── 저장 키 ─────────────────────────────────────────────── */
   var K_STATE  = 'tm_state_v1';    // 장소 · 여행 · 설정 (JSON)
@@ -51,6 +51,15 @@
   var DEFAULT_CUISINES = ['한식', '일식', '중식', '양식', '분식', '아시안', '술집', '기타'];
   var CUISINE_MAX = 20;
   var CUISINE_LIST_MAX = 40;
+
+  /* ── 살 것 품목 종류 (선택) ─────────────────────────────────
+     · 살 것 항목에 kind 문자열로 담는다 (식품 · 화장품 · 기념품 …)
+     · 고르지 않아도 괜찮다 — 비어 있으면 필드 자체를 두지 않는다
+     · 목록은 state.shopKinds (문자열 배열) — 지유가 직접 더하고 지운다
+     · 예전 데이터에 state.shopKinds 가 없으면 DEFAULT_SHOP_KINDS 로 시작한다 */
+  var DEFAULT_SHOP_KINDS = ['식품', '화장품', '기념품', '의류·잡화', '약국·건강', '문구·리빙', '기타'];
+  var SHOP_KIND_MAX = 20;
+  var SHOP_KIND_LIST_MAX = 40;
 
   /* 지금 쓰는 음식 종류 목록 (state.cuisines 단일 원본) */
   function cuisines() {
@@ -306,6 +315,7 @@
     places: [],
     trips: [],
     shopping: [],                                     // 살 것 리스트
+    shopKinds: DEFAULT_SHOP_KINDS.slice(),            // 살 것 품목 종류 목록 (직접 추가·삭제)
     cuisines: DEFAULT_CUISINES.slice(),               // 맛집 음식 종류 목록 (직접 추가·삭제)
     dismissed: [],                                    // 비서가 담아 준 곳 중에서 지유가 지운 id
     shopDismissed: [],                                // 비서가 넣어 준 살 것 중에서 지유가 지운 id
@@ -503,6 +513,8 @@
       state.shopping = Array.isArray(s.shopping) ? s.shopping : [];
       // 음식 종류 — 예전 데이터에는 없다. 있을 때만 받아오고 없으면 기본 목록 유지
       if (Array.isArray(s.cuisines)) state.cuisines = s.cuisines;
+      // 살 것 품목 종류 — 예전 데이터에는 없다. 있을 때만 받아오고 없으면 기본 목록 유지
+      if (Array.isArray(s.shopKinds)) state.shopKinds = s.shopKinds;
       state.dismissed = Array.isArray(s.dismissed) ? s.dismissed : [];
       state.shopDismissed = Array.isArray(s.shopDismissed) ? s.shopDismissed : [];
       state.bndTry = (s.bndTry && typeof s.bndTry === 'object') ? s.bndTry : {};
@@ -521,6 +533,9 @@
     // 음식 종류 목록은 장소보다 먼저 정리한다 (장소의 cuisine 이 목록 안에 있어야 하므로)
     if (!Array.isArray(state.cuisines)) state.cuisines = DEFAULT_CUISINES.slice();
     else state.cuisines = cleanCuisineList(state.cuisines);
+    // 살 것 품목 종류 목록도 살 것 항목보다 먼저 정리한다 (항목의 kind 가 목록 안에 있어야 하므로)
+    if (!Array.isArray(state.shopKinds)) state.shopKinds = DEFAULT_SHOP_KINDS.slice();
+    else state.shopKinds = cleanShopKindList(state.shopKinds);
     state.places.forEach(function (p) {
       if (!p.id) p.id = uid('p');
       if (p.category !== 'visited' && p.category !== 'wish') p.category = 'visited';
@@ -598,6 +613,7 @@
     if (!Array.isArray(state.shopDismissed)) state.shopDismissed = [];
     if (!Array.isArray(state.dismissed)) state.dismissed = [];
     if (!state.bndTry || typeof state.bndTry !== 'object') state.bndTry = {};
+    if (filterShopKind !== 'all' && shopKinds().indexOf(filterShopKind) < 0) filterShopKind = 'all';
   }
 
   function saveState() {
@@ -5120,14 +5136,21 @@
     var left = items.filter(function (it) { return !it.done; }).length;
     var count = items.length ? items.length + '개' + (left ? ' · ' + left + '개 남음' : ' · 모두 샀어요') : '';
     var rows = items.map(function (it) {
-      var meta = [it.qty, it.memo ? shortName(it.memo) : ''].filter(Boolean);
+      var meta = [];
+      if (it.kind) meta.push('<span class="si-kind">' + esc(it.kind) + '</span>');
+      if (it.memo) meta.push('<span>' + esc(shortName(it.memo)) + '</span>');
+      var metaHtml = '';
+      for (var mi = 0; mi < meta.length; mi++) {
+        if (mi) metaHtml += '<span class="si-dot">·</span>';
+        metaHtml += meta[mi];
+      }
       return '<li class="lsi' + (it.done ? ' is-done' : '') + '" data-lsi="' + esc(it.id) + '">' +
         '<button class="shop-check" type="button" data-p-shop-check="' + esc(it.id) + '"' +
           ' aria-pressed="' + (it.done ? 'true' : 'false') + '"' +
           ' aria-label="' + (it.done ? '구매 완료 취소' : '구매 완료로 표시') + '">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7"/></svg></button>' +
         '<span class="lsi-main"><span class="lsi-name">' + esc(it.name) + '</span>' +
-          (meta.length ? '<span class="lsi-meta">' + esc(meta.join(' · ')) + '</span>' : '') +
+          (metaHtml ? '<span class="lsi-meta">' + metaHtml + '</span>' : '') +
         '</span>' +
         '<button class="lsi-del" type="button" data-p-shop-del="' + esc(it.id) + '" aria-label="' + esc(it.name) + ' 살 것에서 지우기">×</button>' +
       '</li>';
@@ -5828,7 +5851,7 @@
      9.5 살 것 리스트 (여행 가서 살 것)
      ------------------------------------------------------------
      · 국내/해외 › 나라·시/도 › 도시·동네 › 매장 → 품목 으로 묶어서 보여 준다
-     · 품목 하나 = 체크(구매 완료) · 품목명 · 매장 · 수량 · 메모 · 참고 링크
+     · 품목 하나 = 체크(구매 완료) · 품목명 · 품목 종류(선택) · 매장 · 메모 · 참고 링크
      · 저장: state.shopping (tm_state_v1) + 전용 키 tm_shopping_v1
      · 백업 JSON · 클라우드 Gist 에도 함께 들어간다 (예전 백업은 살 것이 없어도 그대로 열린다)
      · 비서가 저장소의 shopping.json 에 넣어 둔 살 것도 앱을 열 때 자동으로 합쳐진다
@@ -5839,9 +5862,10 @@
   ];
   var SHOP_TOP_LABEL = { kr: SHOP_TOPS[0].label, intl: SHOP_TOPS[1].label };
   var SHOP_EXAMPLES = '예: 일본 · 돈키호테 / 프랑스 · 약국 / 광주 · 창억떡';
-  var SHOP_FIELDS = ['name', 'shop', 'country', 'city', 'qty', 'memo', 'link'];
+  var SHOP_FIELDS = ['name', 'shop', 'country', 'city', 'kind', 'memo', 'link'];
   var shopFilter = 'all';        // 'all' | 'todo' | 'done'
   var shopScope = 'all';         // 'all' | 'kr' | 'intl'
+  var filterShopKind = 'all';    // 살 것 품목 종류 서브 필터 ('all' | 식품 | 화장품 …)
   var shopOpen = {};             // 펼쳐 둔 묶음 경로
 
   function shopList() {
@@ -5852,6 +5876,89 @@
   function shopDismissList() {
     if (!Array.isArray(state.shopDismissed)) state.shopDismissed = [];
     return state.shopDismissed;
+  }
+
+  /* ── 살 것 품목 종류 (state.shopKinds 단일 원본) ─────────── */
+  function shopKinds() {
+    if (!Array.isArray(state.shopKinds)) state.shopKinds = DEFAULT_SHOP_KINDS.slice();
+    return state.shopKinds;
+  }
+  function cleanShopKind(v) {
+    var s = txt(v, SHOP_KIND_MAX);
+    if (!s) return '';
+    var list = shopKinds();
+    for (var i = 0; i < list.length; i++) if (list[i] === s) return s;
+    var k = normName(s);
+    for (var j = 0; j < list.length; j++) if (normName(list[j]) === k) return list[j];
+    return '';
+  }
+  /* 품목 종류 목록 정리 — 공백 정리 · 빈 값 버림 · 중복 버림 · 최대 SHOP_KIND_LIST_MAX개 */
+  function cleanShopKindList(raw) {
+    var arr = Array.isArray(raw) ? raw : [];
+    var out = [], seen = {};
+    for (var i = 0; i < arr.length && out.length < SHOP_KIND_LIST_MAX; i++) {
+      var s = txt(arr[i], SHOP_KIND_MAX);
+      if (!s) continue;
+      var k = normName(s);
+      if (!k || seen[k]) continue;
+      seen[k] = 1;
+      out.push(s);
+    }
+    return out;
+  }
+  /* 이 품목 종류를 쓰는 살 것 수 */
+  function shopKindUsedCount(name) {
+    var k = normName(name);
+    if (!k) return 0;
+    var n = 0;
+    shopList().forEach(function (it) {
+      if (it && it.kind && normName(it.kind) === k) n++;
+    });
+    return n;
+  }
+  /* 품목 종류 추가 — { ok, name } 또는 { ok:false, reason:'empty'|'dup'|'limit' } */
+  function addShopKind(raw) {
+    var name = txt(raw, SHOP_KIND_MAX);
+    if (!name) return { ok: false, reason: 'empty' };
+    var list = shopKinds();
+    var k = normName(name);
+    for (var i = 0; i < list.length; i++) {
+      if (normName(list[i]) === k) return { ok: false, reason: 'dup', name: list[i] };
+    }
+    if (list.length >= SHOP_KIND_LIST_MAX) return { ok: false, reason: 'limit' };
+    list.push(name);
+    return { ok: true, name: name };
+  }
+  /* 품목 종류 삭제 — 살 것 항목 자체는 절대 지우지 않는다. 그 종류를 쓰던 항목의 kind 표시만 비운다.
+     지금 걸려 있는 품목 종류 필터가 삭제된 종류면 전체('all')로 되돌린다. */
+  function deleteShopKind(name) {
+    var list = shopKinds();
+    var k = normName(name);
+    if (!k) return { ok: false, removed: '', items: 0 };
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) if (normName(list[i]) === k) { idx = i; break; }
+    if (idx < 0) return { ok: false, removed: '', items: 0 };
+    var removed = list.splice(idx, 1)[0];
+    var cleared = 0;
+    shopList().forEach(function (it) {
+      if (it && it.kind && normName(it.kind) === k) { delete it.kind; cleared++; }
+    });
+    if (filterShopKind !== 'all' && normName(filterShopKind) === k) filterShopKind = 'all';
+    if (shopKindState && normName(shopKindState) === k) shopKindState = '';
+    return { ok: true, removed: removed, items: cleared };
+  }
+  /* 기본 품목 종류 중 빠진 것을 다시 넣는다 (직접 더한 종류는 그대로 둔다) */
+  function restoreDefaultShopKinds() {
+    var list = shopKinds();
+    var have = {};
+    list.forEach(function (c) { have[normName(c)] = 1; });
+    var added = 0;
+    DEFAULT_SHOP_KINDS.forEach(function (c) {
+      if (have[normName(c)]) return;
+      if (list.length >= SHOP_KIND_LIST_MAX) return;
+      list.push(c); have[normName(c)] = 1; added++;
+    });
+    return added;
   }
 
   /* 국내/해외 — 넣어 둔 값(scope · cc · 나라 이름)으로 가린다 */
@@ -5877,7 +5984,6 @@
       shop: txt(raw.shop != null ? raw.shop : (raw.store != null ? raw.store : raw.place), 60),
       country: txt(raw.country != null ? raw.country : (raw.sido != null ? raw.sido : raw.region), 60),
       city: txt(raw.city != null ? raw.city : raw.dong, 60),
-      qty: txt(raw.qty != null ? raw.qty : raw.count, 24),
       memo: txt(raw.memo != null ? raw.memo : raw.note, 500),
       link: '',
       done: raw.done === true || raw.done === 1 || raw.done === 'true' || raw.checked === true,
@@ -5889,8 +5995,12 @@
     if (lk) it.link = lk;
     var pid = txt(raw.placeId, 40);
     if (pid) it.placeId = pid;                 // 연결한 쇼핑 장소 (state.places 의 id) — 없으면 그대로 안 붙임
+    // 품목 종류 (선택) — 비어 있으면 field 자체를 두지 않는다 (shopCategory 는 예전 이름)
+    var kind = cleanShopKind(raw.kind != null ? raw.kind : raw.shopCategory);
+    if (kind) it.kind = kind;
     it.scope = shopScopeKey(it, raw.scope != null ? raw.scope : raw.cc);
     // cc 는 scope 판정에만 쓰고 저장하지 않는다 (scope 하나로 충분)
+    // qty 필드는 v1.1.28에서 뺐다 — 예전 데이터에 남아 있어도 조용히 버린다
     return it;
   }
 
@@ -5975,7 +6085,6 @@
       shop: txt($('#sh-shop') ? $('#sh-shop').value : '', 60),
       country: txt($('#sh-country') ? $('#sh-country').value : '', 60),
       city: txt($('#sh-city') ? $('#sh-city').value : '', 60),
-      qty: txt($('#sh-qty') ? $('#sh-qty').value : '', 24),
       memo: txt($('#sh-memo') ? $('#sh-memo').value : '', 500),
       link: link,
       done: base ? !!base.done : false,
@@ -5985,6 +6094,8 @@
       serverOwned: false                  // 지유가 직접 적은 품목 — 비서 쪽 내용으로 덮지 않는다
     };
     if (placeId) it.placeId = placeId;
+    var pickedKind = cleanShopKind(shopKindState);
+    if (pickedKind) it.kind = pickedKind;
     if (it.city && normName(it.city) === normName(it.country)) it.city = '';
     if (it.shop && (normName(it.shop) === normName(it.city) || normName(it.shop) === normName(it.country))) it.shop = '';
     if (base && base.srcId) it.srcId = base.srcId;
@@ -5992,6 +6103,7 @@
   }
 
   var shopScopeState = 'kr';        // 편집기에서 고른 국내/해외
+  var shopKindState = '';           // 편집기에서 고른 품목 종류 ('' = 선택 안 함)
 
   /* 예전에 쓴 나라·도시·매장 — 입력할 때 골라 쓰기 */
   function knownShopValues(key) {
@@ -6016,6 +6128,7 @@
       if (shopFilter === 'todo' && it.done) return false;
       if (shopFilter === 'done' && !it.done) return false;
       if (shopScope !== 'all' && shopScopeKey(it, it.scope) !== shopScope) return false;
+      if (filterShopKind !== 'all' && normName(it.kind || '') !== normName(filterShopKind)) return false;
       return true;
     });
     return list;
@@ -6082,9 +6195,32 @@
     return roots;
   }
 
+  /* 범위 탭(국내/해외)에서는 최상위 래퍼 행(🇰🇷 국내 / ✈️ 해외)을 생략하고
+     그 아래 시·도·나라를 바로 최상위로 보여 준다 (지도 탭 regionViewTree 와 같은 UX).
+     경로 키(n.path)는 래퍼를 포함한 원래 모양 그대로 두어 펼침 상태·openShopPath 가
+     전체 탭과 똑같이 동작한다 (화면의 단계 표시만 한 단계 당긴다). */
+  function shopViewTree(nodes, scope) {
+    if (scope !== 'kr' && scope !== 'intl') return nodes || [];
+    var out = [];
+    function cloneDown(n, depth) {
+      return {
+        label: n.label, depth: depth, path: n.path, top: n.top, count: n.count, left: n.left,
+        items: n.items,
+        kids: (n.kids || []).map(function (k) { return cloneDown(k, depth + 1); })
+      };
+    }
+    (nodes || []).forEach(function (n) {
+      if (n.top !== scope) return;                 // 다른 범위 갈래는 이 탭에서 숨긴다
+      if (n.items && n.items.length) out.push(cloneDown(n, 1));   // 래퍼에 바로 붙은 품목(나라 없음)은 그대로
+      (n.kids || []).forEach(function (k) { out.push(cloneDown(k, 1)); });
+    });
+    return out;
+  }
+
   function shopItemRowHtml(it, parentLabel) {
     var up = normName(parentLabel || '');
     var meta = [];
+    if (it.kind) meta.push('<span class="si-kind">' + esc(it.kind) + '</span>');
     var linkedPlace = it.placeId ? findPlaceById(it.placeId) : null;
     if (linkedPlace) {
       meta.push('<span class="si-place" data-shop-place="' + esc(linkedPlace.id) + '" title="장소 상세 보기">🛍️ ' + esc(shortName(linkedPlace.name)) + '</span>');
@@ -6108,7 +6244,6 @@
         '<span class="si-name">' + esc(it.name) + '</span>' +
         (metaHtml ? '<span class="si-meta">' + metaHtml + '</span>' : '') +
       '</button>' +
-      (it.qty ? '<span class="si-qty">' + esc(it.qty) + '</span>' : '') +
       (it.link
         ? '<a class="si-link" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer"' +
             ' aria-label="' + esc(linkOpenLabel(info)) + '" data-shop-link="' + esc(it.id) + '">' +
@@ -6168,10 +6303,16 @@
     var done = all.length - todo;
     var krAll = all.filter(function (i) { return shopScopeKey(i, i.scope) === 'kr'; }).length;
     var intlAll = all.length - krAll;
+    // 품목 종류 목록에서 사라진 종류가 아직 필터에 걸려 있으면 전체로 되돌린다
+    if (filterShopKind !== 'all' && shopKinds().indexOf(filterShopKind) < 0) filterShopKind = 'all';
     var shown = shopVisible();
 
     function chip(kind, key, label, on) {
       return '<button class="pill" type="button" role="tab" data-shop-' + kind + '="' + key + '"' +
+        ' aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+    }
+    function kindChip(key, label, on) {
+      return '<button class="pill" type="button" role="tab" data-shop-kind="' + esc(key) + '"' +
         ' aria-selected="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
     }
 
@@ -6193,12 +6334,19 @@
             chip('scope', 'kr', SHOP_TOPS[0].label + ' ' + krAll, shopScope === 'kr') +
             chip('scope', 'intl', SHOP_TOPS[1].label + ' ' + intlAll, shopScope === 'intl') +
           '</div>' +
+          '<div class="shop-chips shop-kind-chips" id="shop-kind-chips-row" role="tablist" aria-label="품목 종류 필터">' +
+            kindChip('all', '전체', filterShopKind === 'all') +
+            shopKinds().map(function (k) { return kindChip(k, k, filterShopKind === k); }).join('') +
+            '<button class="pill shop-kind-manage" type="button" data-shop-kind-manage="1" ' +
+              'aria-label="품목 종류 추가·삭제">＋ 관리</button>' +
+          '</div>' +
 
           (shown.length
-            ? '<div class="card" style="padding:6px 8px">' + shopTreeHtml(buildShopTree(shown)) + '</div>'
+            ? '<div class="card" style="padding:6px 8px">' + shopTreeHtml(shopViewTree(buildShopTree(shown), shopScope)) + '</div>'
             : '<div class="empty-block"><span class="big">🛍️</span>' +
                 (shopFilter === 'done' ? '아직 구매 완료한 살 것이 없어요.<br>산 것은 체크해 두면 여기 모여요.'
                   : shopFilter === 'todo' ? '살 것이 다 끝났어요! 🎉<br>새로 살 것을 추가해 보세요.'
+                  : filterShopKind !== 'all' ? '‘' + esc(filterShopKind) + '’ 품목 종류에는 담긴 살 것이 없어요.'
                   : '이 갈래에는 담긴 살 것이 없어요.') +
               '</div>')
         : '<div class="empty-block"><span class="big">🛍️</span>' +
@@ -6245,6 +6393,38 @@
       : '쇼핑 유형으로 저장한 장소가 생기면 여기서 연결할 수 있어요.') + '</span>';
   }
 
+  /* 편집기의 ‘품목 종류 (선택)’ 칩 — state.shopKinds 단일 원본 */
+  function shopKindChipsHtml() {
+    var cur = shopKindState || '';
+    var html = '<button class="chip shop-kind-chip" type="button" data-sh-kind-chip="" aria-pressed="' + (!cur) + '">선택 안 함</button>';
+    shopKinds().forEach(function (c) {
+      html += '<button class="chip shop-kind-chip" type="button" data-sh-kind-chip="' + esc(c) + '" aria-pressed="' + (cur === c) + '">' + esc(c) + '</button>';
+    });
+    return html;
+  }
+  function refreshShopKindEditorChips() {
+    var box = $('#sh-kind-chips');
+    if (box) box.innerHTML = shopKindChipsHtml();
+  }
+  /* 편집기 안에서 새 품목 종류를 바로 더하고 그것을 선택한다 (state.shopKinds 단일 원본) */
+  function addShopKindFromEditor() {
+    var input = $('#sh-kind-input');
+    var res = addShopKind(input ? input.value : '');
+    if (!res.ok) {
+      if (res.reason === 'empty') toast('품목 종류를 적어 주세요');
+      else if (res.reason === 'dup') toast('이미 있는 품목 종류예요');
+      else toast('품목 종류가 너무 많아요 (최대 ' + SHOP_KIND_LIST_MAX + '개)', 2600);
+      return;
+    }
+    shopKindState = res.name;
+    if (input) input.value = '';
+    saveState();
+    refreshShopKindEditorChips();
+    renderShop();
+    toast('‘' + res.name + '’ 품목 종류를 더했어요');
+    try { if (input) input.focus(); } catch (e) {}
+  }
+
   function openShopEditor(item) {
     var it = item || null;
     var root = $('#modal-root');
@@ -6252,6 +6432,7 @@
     detailPlaceId = null;
     var linkedId = it && it.placeId ? it.placeId : '';
     shopScopeState = it ? shopScopeKey(it, it.scope) : (shopScope === 'all' ? 'kr' : shopScope);
+    shopKindState = it ? (it.kind || '') : '';
     var countries = knownShopValues('country');
     var cities = knownShopValues('city');
     var shops = knownShopValues('shop');
@@ -6287,14 +6468,19 @@
           '<div class="field"><label for="sh-name">품목명</label>' +
             '<input class="input" id="sh-name" type="text" placeholder="예: 시세이도 립밤 · 창억떡" ' +
               'value="' + esc(it ? it.name : '') + '" autocapitalize="off" enterkeyhint="next"></div>' +
-          '<div class="shop-form-row compact">' +
-            '<div class="field"><label for="sh-qty">수량 <span class="field-opt">선택</span></label>' +
-              '<input class="input" id="sh-qty" type="text" placeholder="2개" ' +
-                'value="' + esc(it ? it.qty : '') + '" enterkeyhint="next"></div>' +
-            '<div class="field"><label for="sh-link">참고 링크 <span class="field-opt">선택</span></label>' +
-              '<input class="input" id="sh-link" type="url" inputmode="url" placeholder="릴스 · 쇼츠 · X 링크" ' +
-                'value="' + esc(it ? it.link : '') + '" autocapitalize="off" spellcheck="false" enterkeyhint="done"></div>' +
+          '<div class="field" id="sh-kind-field">' +
+            '<span class="field-label">품목 종류 <span class="field-opt">선택</span></span>' +
+            '<div class="chips" id="sh-kind-chips">' + shopKindChipsHtml() + '</div>' +
+            '<div class="search-row" style="margin-top:8px">' +
+              '<input class="input" id="sh-kind-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + SHOP_KIND_MAX + '" ' +
+                'placeholder="새 품목 종류 (예: 과자)">' +
+              '<button class="btn-quiet" type="button" data-sh="kind-add">추가</button>' +
+            '</div>' +
+            '<div class="lk-hint-row"><span class="lk-hint">없는 종류는 여기서 바로 더해요 — ‘품목 종류’ 필터와 관리 목록에도 함께 들어가요.</span></div>' +
           '</div>' +
+          '<div class="field"><label for="sh-link">참고 링크 <span class="field-opt">선택</span></label>' +
+            '<input class="input" id="sh-link" type="url" inputmode="url" placeholder="릴스 · 쇼츠 · X 링크" ' +
+              'value="' + esc(it ? it.link : '') + '" autocapitalize="off" spellcheck="false" enterkeyhint="done"></div>' +
           '<div class="field"><label for="sh-memo">메모 <span class="field-opt">선택</span></label>' +
             '<textarea class="textarea" id="sh-memo" placeholder="색상 · 사이즈 · 사 둘 곳 메모">' + esc(it ? it.memo : '') + '</textarea></div>' +
           (it ? '<button class="link-btn" type="button" data-sh="del" style="color:#A3342A">이 살 것 삭제</button>' : '') +
@@ -6345,6 +6531,13 @@
         });
         return;
       }
+      var kchip = ev.target.closest('[data-sh-kind-chip]');
+      if (kchip) {
+        var kv = kchip.getAttribute('data-sh-kind-chip') || '';
+        shopKindState = shopKindState === kv ? '' : kv;
+        refreshShopKindEditorChips();
+        return;
+      }
       var btn = ev.target.closest('[data-sh]');
       if (!btn) return;
       var act = btn.getAttribute('data-sh');
@@ -6353,6 +6546,7 @@
         if (it) deleteShopItem(it.id);
         return;
       }
+      if (act === 'kind-add') { addShopKindFromEditor(); return; }
       if (act === 'save') {
         var fresh = shopItemFromForm(it);
         if (!fresh) return;
@@ -6367,6 +6561,12 @@
         modal.remove();
         renderShop();
         toast(it ? '살 것을 고쳤어요' : '‘' + shortName(fresh.name) + '’' + objParticle(fresh.name) + ' 살 것에 담았어요', 2600);
+      }
+    });
+    modal.addEventListener('keydown', function (ev) {
+      if (ev.target && ev.target.id === 'sh-kind-input' && ev.key === 'Enter') {
+        ev.preventDefault();
+        addShopKindFromEditor();
       }
     });
     if (nameInput) { try { nameInput.focus(); } catch (e) {} }
@@ -6426,6 +6626,150 @@
       $$('.shop-items, .shop-children', li).forEach(function (el) { el.hidden = !open; });
     }
     return open;
+  }
+
+  /* ── 품목 종류 관리 모달 ─────────────────────────────────────
+     · 지금 품목 종류를 칩으로 보여 주고, 칩(×)을 누르면 그 종류를 지운다
+     · 입력칸 + 추가(Enter) — 공백 정리·중복 금지·빈 값 무시
+     · 지운 종류를 쓰던 살 것은 그대로 남고 kind 표시만 비운다
+     · ‘기본값으로 복원’ 으로 빠진 기본 종류를 다시 넣을 수 있다 */
+  function shopKindManagerChipsHtml() {
+    var list = shopKinds();
+    if (!list.length) {
+      return '<span class="cm-empty">아직 품목 종류가 없어요. 아래에서 더하거나 ‘기본값으로 복원’을 눌러 주세요.</span>';
+    }
+    return list.map(function (c) {
+      var n = shopKindUsedCount(c);
+      return '<button class="menu-chip cm-chip" type="button" data-skm-del="' + esc(c) + '" ' +
+        'aria-label="' + esc(c) + ' 품목 종류 지우기">' +
+        '<span>' + esc(c) + '</span>' +
+        (n ? '<span class="cm-count" title="이 종류를 쓰는 살 것">' + n + '</span>' : '') +
+        '<span class="mc-x" aria-hidden="true">×</span></button>';
+    }).join('');
+  }
+
+  function shopKindManagerHtml() {
+    var list = shopKinds();
+    return '<div class="modal" id="shop-kind-modal">' +
+      '<div class="modal-panel">' +
+        '<div class="modal-head">' +
+          '<button class="link" type="button" data-skm="close">닫기</button>' +
+          '<h2>품목 종류 관리</h2>' +
+          '<span class="cm-count-total" id="skm-count-total">' + list.length + '개</span>' +
+        '</div>' +
+        '<div class="modal-body">' +
+          '<div class="field">' +
+            '<span class="field-label">지금 품목 종류 <span class="field-opt" id="skm-count">' + list.length + '개</span></span>' +
+            '<div class="chips" id="skm-chips">' + shopKindManagerChipsHtml() + '</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="skm-input">새 품목 종류</label>' +
+            '<div class="search-row">' +
+              '<input class="input" id="skm-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="' + SHOP_KIND_MAX + '" ' +
+                'placeholder="예: 과자, 향수, 잡화">' +
+              '<button class="btn-quiet" type="button" data-skm="add">추가</button>' +
+            '</div>' +
+            '<div class="lk-hint-row"><span class="lk-hint">＋ 관리 버튼과 살 것 편집기의 품목 종류 칸에도 바로 나와요.</span></div>' +
+          '</div>' +
+          '<div class="cm-actions">' +
+            '<button class="btn-ghost" type="button" data-skm="defaults">기본값으로 복원</button>' +
+          '</div>' +
+          '<p class="lk-hint" style="margin-top:10px">칩을 누르면 그 품목 종류를 지워요. 그 종류를 쓰던 살 것은 <b>그대로 남고</b> 품목 종류 표시만 비워요.</p>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function refreshShopKindManager() {
+    var modal = $('#shop-kind-modal');
+    if (!modal) return;
+    var list = shopKinds();
+    var chips = $('#skm-chips', modal);
+    if (chips) chips.innerHTML = shopKindManagerChipsHtml();
+    var cnt = $('#skm-count', modal);
+    if (cnt) cnt.textContent = list.length + '개';
+    var tot = $('#skm-count-total', modal);
+    if (tot) tot.textContent = list.length + '개';
+  }
+
+  function openShopKindManager() {
+    var root = $('#modal-root');
+    if (!root) return;
+    var old = $('#shop-kind-modal');
+    if (old) old.remove();
+    root.insertAdjacentHTML('beforeend', shopKindManagerHtml());
+    var modal = $('#shop-kind-modal');
+    if (!modal) return;
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { closeShopKindManager(); return; }
+      var act = ev.target.closest('[data-skm]');
+      if (act) {
+        var a = act.getAttribute('data-skm');
+        if (a === 'close') closeShopKindManager();
+        else if (a === 'add') addShopKindFromManager();
+        else if (a === 'defaults') restoreShopKindsFromManager();
+        return;
+      }
+      var del = ev.target.closest('[data-skm-del]');
+      if (del) requestDeleteShopKind(del.getAttribute('data-skm-del'));
+    });
+    var input = $('#skm-input', modal);
+    if (input) input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addShopKindFromManager(); }
+    });
+  }
+
+  function closeShopKindManager() {
+    var m = $('#shop-kind-modal');
+    if (m) m.remove();
+  }
+
+  /* 품목 종류 목록이 바뀌었을 때 화면 곳곳을 맞춘다 */
+  function afterShopKindsChanged() {
+    saveState();
+    refreshShopKindManager();
+    renderShop();
+    if (currentTab === 'settings') renderSettings();
+    refreshShopKindEditorChips();
+  }
+
+  function addShopKindFromManager() {
+    var input = $('#skm-input');
+    var res = addShopKind(input ? input.value : '');
+    if (!res.ok) {
+      if (res.reason === 'empty') toast('품목 종류를 적어 주세요');
+      else if (res.reason === 'dup') toast('이미 있는 품목 종류예요');
+      else toast('품목 종류가 너무 많아요 (최대 ' + SHOP_KIND_LIST_MAX + '개)', 2600);
+      return;
+    }
+    if (input) input.value = '';
+    afterShopKindsChanged();
+    toast('‘' + res.name + '’ 품목 종류를 더했어요');
+    try { if (input) input.focus(); } catch (e) {}
+  }
+
+  function doDeleteShopKind(name) {
+    var res = deleteShopKind(name);
+    if (!res.ok) return;
+    afterShopKindsChanged();
+    toast(res.items
+      ? '‘' + res.removed + '’ 품목 종류를 지웠어요 · 살 것 ' + res.items + '개는 그대로 두고 표시만 비웠어요'
+      : '‘' + res.removed + '’ 품목 종류를 지웠어요', 2600);
+  }
+
+  function requestDeleteShopKind(name) {
+    var n = shopKindUsedCount(name);
+    if (!n) { doDeleteShopKind(name); return; }
+    confirmDialog('‘' + name + '’ 품목 종류를 지울까요?',
+      '이 종류를 쓰는 살 것 ' + n + '개는 <b>그대로 남고</b>, 품목 종류 표시만 비워요.<br>' +
+      '나중에 ‘기본값으로 복원’으로 되돌릴 수 있어요.',
+      '지우기', function () { doDeleteShopKind(name); }, true);
+  }
+
+  function restoreShopKindsFromManager() {
+    var added = restoreDefaultShopKinds();
+    afterShopKindsChanged();
+    toast(added ? '기본 품목 종류 ' + added + '개를 다시 넣었어요' : '기본 품목 종류가 이미 다 있어요');
   }
 
   /* ============================================================
@@ -6496,6 +6840,13 @@
           '<span><span class="r-label">저장된 경계 비우기</span>' +
           '<span class="r-sub">장소는 그대로, 색칠 도형만 삭제</span></span>' +
           '<span class="r-value">' + bCount + '개</span></button>' +
+      '</div>' +
+
+      '<div class="card"><h3>살 것</h3>' +
+        '<button class="row-item" type="button" data-s="shop-kinds">' +
+          '<span><span class="r-label">품목 종류 관리</span>' +
+          '<span class="r-sub">살 것 품목 종류를 더하거나 지워요</span></span>' +
+          '<span class="r-value">' + shopKinds().length + '개</span></button>' +
       '</div>' +
 
       '<div class="card"><h3>홈 화면에 추가</h3>' +
@@ -6624,6 +6975,8 @@
           if (Array.isArray(st.shopDismissed)) state.shopDismissed = st.shopDismissed;
           // 음식 종류 — 예전 백업에는 없다. 있으면 그대로 받고, 없으면 지금 목록을 유지한다
           if (Array.isArray(st.cuisines)) state.cuisines = st.cuisines;
+          // 살 것 품목 종류 — 예전 백업에는 없다. 있으면 그대로 받고, 없으면 지금 목록을 유지한다
+          if (Array.isArray(st.shopKinds)) state.shopKinds = st.shopKinds;
           if (data.boundaries && typeof data.boundaries === 'object') {
             Object.keys(data.boundaries).forEach(function (id) {
               var entry = data.boundaries[id];
@@ -6686,7 +7039,7 @@
           }
           keys.forEach(function (k) { lsDel(k); });
         } catch (e) {}
-        state = { version: 1, places: [], trips: [], shopping: [], cuisines: DEFAULT_CUISINES.slice(), dismissed: [], shopDismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
+        state = { version: 1, places: [], trips: [], shopping: [], shopKinds: DEFAULT_SHOP_KINDS.slice(), cuisines: DEFAULT_CUISINES.slice(), dismissed: [], shopDismissed: [], bndTry: {}, settings: { showBoundaries: true, hintDismissed: false } };
         bmeta = {}; bindex = {}; geomCache = {};
         saveState();
         renderSheet(); renderFilters(); renderMap({ fit: true, home: true });
@@ -6985,6 +7338,8 @@
       state.shopDismissed = Array.isArray(st.shopDismissed) ? st.shopDismissed : state.shopDismissed;
       // 음식 종류 — 예전 기록에는 없다. 있으면 그대로 쓰고, 없으면 지금 목록을 유지한다
       state.cuisines = Array.isArray(st.cuisines) ? st.cuisines : state.cuisines;
+      // 살 것 품목 종류 — 예전 기록에는 없다. 있으면 그대로 쓰고, 없으면 지금 목록을 유지한다
+      state.shopKinds = Array.isArray(st.shopKinds) ? st.shopKinds : state.shopKinds;
 
       Object.keys(bmeta).forEach(function (id) { lsDel(K_BND + id); });
       bmeta = {}; geomCache = {}; bindex = {};
@@ -7732,6 +8087,7 @@
       if (grew || res.changed.length) {
         shopFilter = 'all';
         shopScope = 'all';
+        filterShopKind = 'all';
         res.added.concat(res.changed).forEach(openShopPath);
         saveShop();
         renderShop();
@@ -8176,6 +8532,9 @@
         if (fch) { shopFilter = fch.getAttribute('data-shop-filter'); renderShop(); return; }
         var sch = ev.target.closest('[data-shop-scope]');
         if (sch) { shopScope = sch.getAttribute('data-shop-scope'); renderShop(); return; }
+        if (ev.target.closest('[data-shop-kind-manage]')) { openShopKindManager(); return; }
+        var kch = ev.target.closest('[data-shop-kind]');
+        if (kch) { filterShopKind = kch.getAttribute('data-shop-kind') || 'all'; renderShop(); return; }
       });
     }
 
@@ -8188,6 +8547,7 @@
         if (act === 'export') exportData();
         else if (act === 'import') { var f = $('#file-import'); if (f) f.click(); }
         else if (act === 'cuisines') openCuisineManager();
+        else if (act === 'shop-kinds') openShopKindManager();
         else if (act === 'toggle-bnd') toggleLayers();
         else if (act === 'clear-bnd') clearBoundaries();
         else if (act === 'reset') resetAll();
@@ -8360,9 +8720,9 @@
         setDelay: function (ms) { NOM_DELAY = ms; },
         ui: {
           reset: function () {
-            state = { version: 1, places: [], trips: [], shopping: [], cuisines: DEFAULT_CUISINES.slice(), settings: { showBoundaries: true, hintDismissed: false } };
+            state = { version: 1, places: [], trips: [], shopping: [], shopKinds: DEFAULT_SHOP_KINDS.slice(), cuisines: DEFAULT_CUISINES.slice(), settings: { showBoundaries: true, hintDismissed: false } };
             bmeta = {}; bindex = {}; geomCache = {};
-            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterPinned = false; filterRevisit = false; filterCuisine = 'all'; filterChain = false;
+            filterCat = 'all'; filterType = 'all'; filterScope = 'all'; filterPinned = false; filterRevisit = false; filterCuisine = 'all'; filterChain = false; filterShopKind = 'all';
           },
           setState: function (s) { state = s; normalizeState(); },
           getState: function () { return state; },
@@ -8548,9 +8908,24 @@
           findTwin: findShopTwin,
           applyFields: applyShopFields,
           tree: buildShopTree,
+          viewTree: shopViewTree,
           html: shopTreeHtml,
           rowHtml: shopItemRowHtml,
           scopeKey: shopScopeKey,
+          kindList: shopKinds,
+          kindDefaults: DEFAULT_SHOP_KINDS,
+          kindClean: cleanShopKind,
+          kindCleanList: cleanShopKindList,
+          kindAdd: addShopKind,
+          kindDel: deleteShopKind,
+          kindUsed: shopKindUsedCount,
+          kindRestore: restoreDefaultShopKinds,
+          kindOpen: openShopKindManager,
+          kindClose: closeShopKindManager,
+          kindFilter: function () { return filterShopKind; },
+          setKindFilter: function (k) { filterShopKind = k || 'all'; },
+          kindMax: SHOP_KIND_LIST_MAX,
+          kindMaxLen: SHOP_KIND_MAX,
           render: renderShop,
           open: openShopEditor,
           toggle: toggleShopDone,
