@@ -666,7 +666,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   color: var(--wish-2);
   background: var(--wish-bg);
 }
-.pin-chip[aria-pressed="true"]{ background: rgba(47,122,118,.14); border-color: var(--wish); color: var(--wish-2); }
+.chip.pin-chip[aria-pressed="true"]{ background: rgba(47,122,118,.14); border-color: var(--wish); color: var(--wish-2); }
 .detail-star.detail-pin-btn.on{ color: var(--wish-2); border-color: rgba(47,122,118,.45); background: rgba(47,122,118,.14); }
 .detail-star{
   margin-left: auto;
@@ -683,7 +683,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
 }
 .detail-star.on{ color: var(--gold); border-color: rgba(223,163,60,.45); background: rgba(223,163,60,.14); }
 .detail-star:active{ transform: scale(.93); }
-.star-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
+.chip.star-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
 .star-chip .c-emoji{ color: var(--gold); }
 
 /* ★ 맛있었던 집 (목록 배지 · 필터 칩 · 상세/편집기 토글 · 공유 버튼) — 골드/앰버 */
@@ -707,7 +707,7 @@ svg{ width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 
   color: #8A5A10;
   background: rgba(223,163,60,.20);
 }
-.revisit-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
+.chip.revisit-chip[aria-pressed="true"]{ background: rgba(223,163,60,.18); border-color: var(--gold); color: #8A5A10; }
 .detail-revisit-row{
   display: flex;
   flex-wrap: wrap;
